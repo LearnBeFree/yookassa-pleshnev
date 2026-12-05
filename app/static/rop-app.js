@@ -399,7 +399,9 @@ async function probeOpenDashboard() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
   try {
-    const response = await fetch("/api/rop/dashboard", {
+    /* Лёгкий роут вместо тяжёлого дашборда: он тоже закрыт `_require_admin`,
+     * поэтому 200 без ключа однозначно означает открытый демо-режим. */
+    const response = await fetch("/api/rop/escalations?status=open", {
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });

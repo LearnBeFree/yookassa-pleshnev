@@ -175,3 +175,30 @@ async def test_stream_rejects_rop_session(
             "/api/chat/stream", json={"message": "привет", "session_id": "rop-1"}
         )
         assert response.status_code == 409
+
+
+class _ExplodingAgent:
+    """Агент, падающий неожиданной ошибкой с «секретом» внутри текста."""
+
+    async def chat(self, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("secret-internal")
+
+
+async def test_stream_error_event_hides_internal_details(
+    tmp_path: Path, script: list[dict[str, Any]]
+) -> None:
+    """`event: error` отдаёт общий текст, а не сообщение исключения."""
+    app = _app(tmp_path, script)
+    async for client in _client(app):
+        # Ошибка вне ожидаемых доменных исключений: проверяем, что клиенту
+        # не утекает текст исключения, а уходит общий STREAM_ERROR_TEXT.
+        app.state.runtimes["lumber"].agent = _ExplodingAgent()
+        response = await client.post(
+            "/api/chat/stream", json={"message": "привет"}
+        )
+
+        assert response.status_code == 200
+        events = _events(response.text)
+        assert events[-1][0] == "error"
+        assert "secret-internal" not in response.text
+        assert events[-1][1]["detail"]

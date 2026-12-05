@@ -662,7 +662,7 @@ class ToolRouter:
         tenant_id = self._dialog.get_session_tenant(session_id) or "lumber"
         contact = self._dialog.get_contact(session_id)
         client_contact = contact[1].strip() if contact is not None else ""
-        reason = str(arguments.get("reason") or "").strip() or "client_request"
+        reason = (str(arguments.get("reason") or "").strip() or "client_request")[:200]
         summary = str(arguments.get("summary") or "").strip()[:500]
         escalation = self._escalations.create(
             tenant_id,

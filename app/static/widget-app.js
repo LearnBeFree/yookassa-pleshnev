@@ -409,19 +409,12 @@
           }
         }
         state.tenantId = target;
-        renderTenantSwitch();
         applyTenantBranding();
         renderOrderPrefs();
       })
       .catch(function () {
         /* Список тенантов недоступен — интерфейс работает в дефолтном виде. */
       });
-  }
-
-  function renderTenantSwitch() {
-    /* Внутренний переключатель магазинов убран: единственный переключатель
-     * живёт в чёрной полосе демо-стенда и передаёт тенант сюда через
-     * postMessage / LumberWidget.setTenant. */
   }
 
   function applyTenantBranding() {
@@ -469,7 +462,6 @@
     }
     state.tenantId = id;
     storeTenant(id);
-    renderTenantSwitch();
     applyTenantBranding();
     resetView(false);
     if (options.notifyHost !== false) {
@@ -2008,6 +2000,19 @@
           return state.sessionId;
         },
         function (streamError) {
+          /* Клиентский таймаут (AbortController): агент мог успеть дойти до
+           * платёжного инструмента. Повторный `/api/chat` создал бы второй
+           * ход и потенциально второй платёж, поэтому здесь fallback
+           * запрещён — просим не дублировать отправку. */
+          if (streamError && streamError.name === "AbortError") {
+            removeNode(typing);
+            failEcho(
+              echo,
+              "Ответ занимает дольше обычного. Не отправляйте сообщение повторно — обновите страницу через минуту и проверьте заказ.",
+              opts
+            );
+            return null;
+          }
           /* Поток недоступен или оборвался — один прозрачный fallback. */
           var streamDetail =
             streamError &&
@@ -2223,7 +2228,6 @@
     ) {
       state.tenantId = String(data.tenant_id);
       storeTenant(state.tenantId);
-      renderTenantSwitch();
       applyTenantBranding();
     }
 

@@ -1534,30 +1534,45 @@ class SqliteEscalationAdapter:
         том же незакрытом диалоге по той же причине: возвращается уже
         существующая открытая эскалация.
         """
-        existing = self._conn.execute(
-            "SELECT * FROM escalations WHERE session_id = ? AND reason = ? "
-            "AND status = 'open' ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (session_id, reason),
-        ).fetchone()
+        def find_open() -> sqlite3.Row | None:
+            """Открытая заявка этой сессии и причины (в рамках тенанта)."""
+            return self._conn.execute(
+                "SELECT * FROM escalations WHERE tenant_id = ? AND session_id = ? "
+                "AND reason = ? AND status = 'open' "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (tenant_id, session_id, reason),
+            ).fetchone()
+
+        existing = find_open()
         if existing is not None:
             return _row_to_escalation(existing)
         escalation_id = uuid.uuid4().hex
         created_at = datetime.now(UTC).isoformat()
-        self._conn.execute(
-            "INSERT INTO escalations (escalation_id, tenant_id, session_id, reason, "
-            "summary, client_contact, status, created_at, resolved_at, "
-            "resolution_note) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL, '')",
-            (
-                escalation_id,
-                tenant_id,
-                session_id,
-                reason,
-                summary,
-                client_contact,
-                created_at,
-            ),
-        )
-        self._conn.commit()
+        try:
+            self._conn.execute(
+                "INSERT INTO escalations (escalation_id, tenant_id, session_id, reason, "
+                "summary, client_contact, status, created_at, resolved_at, "
+                "resolution_note) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL, '')",
+                (
+                    escalation_id,
+                    tenant_id,
+                    session_id,
+                    reason,
+                    summary,
+                    client_contact,
+                    created_at,
+                ),
+            )
+            self._conn.commit()
+        except sqlite3.IntegrityError:
+            # Параллельный запрос успел создать открытую заявку раньше нас:
+            # частичный уникальный индекс отклонил вторую вставку, и
+            # возвращаем уже существующую строку вместо ошибки клиенту.
+            self._conn.rollback()
+            raced = find_open()
+            if raced is None:
+                raise
+            return _row_to_escalation(raced)
         created = self.get(escalation_id)
         if created is None:
             raise RuntimeError("эскалация не сохранилась")

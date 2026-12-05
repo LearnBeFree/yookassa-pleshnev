@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from dotenv import load_dotenv
@@ -960,7 +960,8 @@ def create_app(
 
     @app.get("/api/rop/escalations", dependencies=[Depends(_require_admin)])
     async def rop_escalations(
-        request: Request, status: str = Query(default="open")
+        request: Request,
+        status: Literal["open", "resolved"] = Query(default="open"),
     ) -> dict[str, Any]:
         """Эскалации на менеджера: по умолчанию только открытые, свежие сверху."""
         escalations: SqliteEscalationAdapter = request.app.state.escalations
