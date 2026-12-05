@@ -11,7 +11,9 @@
 	reverse_proxy app:8000
 	tls {
 		# HTTP-01 работает даже там, где провайдер фильтрует :443 извне.
-		disable_tlsalpn_challenge
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
 	}
 }
 
