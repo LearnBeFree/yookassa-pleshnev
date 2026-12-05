@@ -57,7 +57,7 @@ cp .env.example .env   # заполнить ключи: LLM_POLZA_API_KEY, YOOKA
 docker compose up --build
 ```
 
-Compose поднимает приложение за Caddy (наружу опубликован только :80), БД живёт на volume `/data/app.db`, rate limit и trust proxy включены. HTTPS-вариант — в комментариях `deploy/Caddyfile`.
+Compose поднимает приложение за Caddy (наружу опубликован только :80), БД живёт на volume `/data/app.db`, rate limit и trust proxy включены. Стенд с доменом и HTTPS — готовая схема в `deploy/vps/` (`DEMO_DOMAIN`, Caddy выпускает сертификат по HTTP-01).
 
 ### Локально (разработка)
 

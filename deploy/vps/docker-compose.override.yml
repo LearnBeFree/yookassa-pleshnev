@@ -1,0 +1,19 @@
+# Дополнение к корневому docker-compose.yml для публичного стенда с доменом.
+# Кладётся рядом с compose-файлом на сервере (не в корень репозитория),
+# чтобы локальный `docker compose up` не тянул домен и ACME.
+services:
+  caddy:
+    command: caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:?задайте домен стенда}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/vps/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

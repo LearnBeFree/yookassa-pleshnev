@@ -1,0 +1,21 @@
+# Стенд за Caddy с доменом и HTTPS.
+#
+# Проверенная на публичном сервере схема: DNS-запись домена указывает на хост,
+# снаружи открыты 80 и 443, сертификат Let's Encrypt Caddy выпускает сам по
+# HTTP-01. Оба порта опубликованы в docker-compose.override.yml рядом.
+#
+# Служебный адрес по IP остаётся без TLS: им удобно проверять живость, пока
+# DNS ещё не разошёлся по резолверам.
+{$DEMO_DOMAIN:example.com} {
+	encode gzip
+	reverse_proxy app:8000
+	tls {
+		# HTTP-01 работает даже там, где провайдер фильтрует :443 извне.
+		disable_tlsalpn_challenge
+	}
+}
+
+:80 {
+	encode gzip
+	reverse_proxy app:8000
+}
