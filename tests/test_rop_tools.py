@@ -781,3 +781,50 @@ async def test_router_tenant_reconcile_marks_shared_account(
     # MCP без клиента: сверка честно недоступна, локальные заказы — только tiles.
     assert result["reconciliation"]["payments_available"] is False
     assert result["reconciliation"]["local_without_payment"] == []
+
+
+async def test_router_tenant_morning_summary_is_not_global(
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService
+) -> None:
+    """Сводка РОПа закреплённого магазина не показывает цифры соседнего.
+
+    Сохранённый дайджест воркера общий для инстанса: для tenant-агента он
+    подменяется срезом по своему `tenant_id`.
+    """
+    _seed_two_tenants(conn)
+    hitl = HitlService(conn, catalog, carts, None, None)
+    global_digest = {
+        "id": 7,
+        "ts": utc_now_iso(),
+        "payload": {"funnel": {"orders": 99}},
+        "summary_text": "Общая сводка",
+    }
+    tiles = RopToolRouter(
+        conn,
+        None,
+        hitl,
+        lambda: global_digest,
+        tenant_id="tiles",
+        tenant_name="ГранитПро",
+    )
+
+    result = await tiles.dispatch("get_morning_summary", {}, SESSION)
+
+    assert result["tenant_id"] == "tiles"
+    assert result["payload"]["funnel"]["orders"] == 2
+    assert result["payload"]["funnel"]["paid_total_rub"] == pytest.approx(1000.0)
+    assert [row["order_id"] for row in result["payload"]["unpaid"]] == ["t-pending"]
+    assert result["summary_text"] != "Общая сводка"
+    assert result["summary_text"].startswith("Сводка")
+
+
+async def test_router_global_morning_summary_keeps_digest(
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService
+) -> None:
+    """Без закреплённого тенанта отдаётся сохранённый дайджест воркера."""
+    _seed_two_tenants(conn)
+    router = _router(conn, catalog, carts, digest={"summary_text": "Общая", "id": 3})
+
+    result = await router.dispatch("get_morning_summary", {}, SESSION)
+
+    assert result == {"summary_text": "Общая", "id": 3}

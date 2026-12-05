@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import analytics
+from app.autonomy import summary_text
 from app.db import utc_now_iso
 from app.hitl_service import HitlError, HitlService
 from app.mcp_client import (
@@ -324,7 +325,7 @@ class RopToolRouter:
         if name == "get_refund_history":
             return await self._get_refund_history(arguments)
         if name == "get_morning_summary":
-            return self._digest_provider()
+            return self._morning_summary()
         if name == "reconcile_night_finance":
             return await self._reconcile_night_finance(arguments)
         if name == "get_moysklad_status":
@@ -498,6 +499,48 @@ class RopToolRouter:
         except McpUnavailableError as exc:
             return {"error": f"платёжный сервис недоступен: {exc}"}
         return {**listing, "source": "mcp"}
+
+    def _morning_summary(self) -> dict[str, Any]:
+        """Утренняя сводка: сохранённый дайджест или срез одного магазина.
+
+        Сохранённый дайджест воркера общий для инстанса, поэтому агенту РОПа
+        с закреплённым тенантом он не подходит: в нём цифры всех магазинов.
+        Для такого агента сводка собирается заново по его `tenant_id` —
+        воронка, неоплаченные, заявки и очередь; статистика внешних вызовов
+        остаётся общей, потому что журнал не разделён по тенантам.
+        """
+        if self._tenant_id is None:
+            return self._digest_provider()
+        payload: dict[str, Any] = {
+            "generated_at": utc_now_iso(),
+            "tenant_id": self._tenant_id,
+            "funnel": analytics.funnel_metrics(
+                self._conn, DEFAULT_SINCE_HOURS, tenant_id=self._tenant_id
+            ),
+            "unpaid": analytics.unpaid_orders(
+                self._conn, tenant_id=self._tenant_id
+            ),
+            "pending_hitl": [
+                item.model_dump(mode="json")
+                for item in self._hitl.list_requests(
+                    "pending_approval", tenant_id=self._tenant_id
+                )
+            ],
+            "queue": analytics.queue_rows(
+                self._conn, tenant_id=self._tenant_id
+            ),
+            "call_stats": analytics.external_call_stats(
+                self._conn, DEFAULT_SINCE_HOURS
+            ),
+        }
+        return {
+            "id": None,
+            "ts": payload["generated_at"],
+            "tenant_id": self._tenant_id,
+            "tenant_name": self._tenant_name,
+            "payload": payload,
+            "summary_text": summary_text(payload),
+        }
 
     def _get_funnel(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Воронка за период и статистика внешних вызовов."""

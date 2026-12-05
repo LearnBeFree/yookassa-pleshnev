@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.calculator import InvoiceLine, price_line
+from app.cart_service import CartService
 from app.catalog import Catalog
 from app.db import (
     connect,
@@ -726,6 +727,43 @@ async def test_moysklad_inventory_adapter_overrides_cache(
     assert inventory.stock_by_sku("DECK-45-140") == {4000: 7, 6000: 0}
     # Промах кэша — локальный склад.
     assert inventory.stock("DECK-45-140", 3000) == 80
+
+
+@pytest.mark.asyncio
+async def test_moysklad_inventory_uses_physical_stock_not_quantity(
+    conn: sqlite3.Connection, catalog: Catalog
+) -> None:
+    """В кэш идёт физический остаток: резерв вычитает корзина, а не дважды.
+
+    Отчёт МойСклад отдаёт `quantity = stock − reserve`. Если кэшировать
+    `quantity`, локальный адаптер резервов вычтет тот же резерв второй раз
+    и позиция выглядит распроданной.
+    """
+    local = SqliteInventoryAdapter(conn)
+    ms = _FakeMs(
+        {
+            "DECK-45-140-4000": {"stock": 100, "reserve": 68, "quantity": 32},
+            "DECK-45-140-6000": {"stock": 2, "reserve": 0, "quantity": 2},
+        }
+    )
+    inventory = MoySkladInventoryAdapter(ms, local)
+    await inventory.refresh()
+
+    assert inventory.stock("DECK-45-140", 4000) == 100
+    assert inventory.stock_by_sku("DECK-45-140") == {4000: 100, 6000: 2}
+
+    # Корзина вычитает активный резерв ровно один раз.
+    reservations = SqliteReservationAdapter(conn)
+    conn.execute(
+        "INSERT INTO stock_reservations "
+        "(order_id, session_id, sku, length_mm, pieces, status, created_at, expires_at) "
+        "VALUES ('o-1', 's-1', 'DECK-45-140', 4000, 24, 'active', ?, ?)",
+        (utc_now_iso(), "2999-01-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    assert reservations.active_pieces("DECK-45-140", 4000) == 24
+    carts = CartService(conn, catalog, reservations=reservations)
+    assert carts.available_stock("DECK-45-140", 4000, inventory=inventory) == 76
 
 
 # --- тенантность FTS -------------------------------------------------------

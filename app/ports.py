@@ -574,9 +574,15 @@ class MoySkladInventoryAdapter:
     """Остатки из МойСклад (кэш) с fallback на локальный SQLite-адаптер.
 
     `InventoryPort` синхронный, а клиент МойСклад асинхронный: `refresh`
-    тянет отчёт остатков целиком и обновляет кэш `{article: quantity}`.
+    тянет отчёт остатков целиком и обновляет кэш `{article: stock}`.
     `stock`/`stock_by_sku` читают кэш без IO; промах или пустой кэш уходят
     в fallback (локальный склад). Кэш не требует блокировок: один event-loop.
+
+    В кэш попадает физический остаток (`stock`), а не доступный
+    (`quantity = stock − reserve`): доступный остаток считает корзина,
+    вычитая собственные активные резервы (`available_stock`). Иначе резерв
+    одного и того же заказа вычитался бы дважды — в отчёте МойСклад и в
+    локальном адаптере резервов — и позиция выглядела бы распроданной.
     """
 
     def __init__(self, ms: Any, fallback: InventoryPort) -> None:
@@ -585,13 +591,20 @@ class MoySkladInventoryAdapter:
         self._cache: dict[str, int] = {}
 
     async def refresh(self) -> None:
-        """Обновить кэш из отчёта остатков МойСклад (сеть — на вызывающем)."""
+        """Обновить кэш из отчёта остатков МойСклад (сеть — на вызывающем).
+
+        Берётся `stock`; если провайдер его не прислал — `quantity` как
+        запасной вариант (лучше приблизительная цифра, чем промах кэша).
+        """
         report = await self._ms.stock_report()
         cache: dict[str, int] = {}
         for article, row in report.items():
             if not isinstance(row, dict):
                 continue
-            cache[article] = int(float(row.get("quantity") or 0))
+            raw = row.get("stock")
+            if raw is None:
+                raw = row.get("quantity")
+            cache[article] = int(float(raw or 0))
         self._cache = cache
 
     def stock(self, sku: str, length_mm: int) -> int:
