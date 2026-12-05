@@ -15,7 +15,9 @@ async-эндпоинты в одном event-loop потоке, а синхро�
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 import secrets
 import sqlite3
 import uuid
@@ -29,7 +31,12 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from pydantic import BaseModel, Field
 
 from app import analytics
@@ -63,6 +70,7 @@ from app.ports import (
     SqliteChangeRequestAdapter,
     SqliteDialogStore,
     SqliteDigestAdapter,
+    SqliteEscalationAdapter,
     SqliteFtsKnowledgeAdapter,
     SqliteInventoryAdapter,
     SqliteOrderAdapter,
@@ -106,6 +114,19 @@ LLM_CONFIG_ERROR_TEXT = (
     "Сервис ИИ недоступен. Пожалуйста, свяжитесь с менеджером по телефону "
     "+7 (900) 000-00-00 или в чате в рабочее время."
 )
+STREAM_ERROR_TEXT = (
+    "Не удалось получить ответ. Пожалуйста, попробуйте ещё раз или свяжитесь "
+    "с менеджером."
+)
+# Допустимые имена картинок витрины: только буквы, цифры, точка, дефис,
+# подчёркивание и известное расширение — никаких слэшей и `..`.
+_IMAGE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp)$")
+_IMAGE_MEDIA_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
 REFUNDS_UNAVAILABLE_TEXT = "Возвраты не настроены или недоступны."
 NO_PAYMENT_TEXT = "у заказа нет платежа — возвратов быть не может"
 ADMIN_KEY_REQUIRED_TEXT = "нужен ключ администратора (X-Admin-Key)"
@@ -173,6 +194,19 @@ class ContactPatchRequest(BaseModel):
 
     client_name: str | None = None
     client_contact: str | None = None
+
+
+class EscalationCreate(BaseModel):
+    """Запрос клиента на связь с менеджером: причина и краткая сводка."""
+
+    reason: str = "client_request"
+    summary: str = ""
+
+
+class EscalationResolve(BaseModel):
+    """Закрытие эскалации менеджером: необязательная заметка о решении."""
+
+    note: str = ""
 
 
 def _env_flag(name: str) -> bool:
@@ -256,6 +290,38 @@ def _client_change_request(item: ChangeRequest) -> dict[str, Any]:
     return {
         key: payload[key] for key in CLIENT_CHANGE_REQUEST_FIELDS if key in payload
     }
+
+
+def _select_chat_agent(payload: ChatRequest, request: Request) -> tuple[str, AgentLoop]:
+    """Выбрать сессию и агента для клиентского сообщения.
+
+    Существующая сессия сохраняет свой тенант (чужой домен не подменяется
+    параметром запроса); новая получает тенант из запроса или дефолтный,
+    неизвестный тенант — 400. Общая логика `/api/chat` и `/api/chat/stream`,
+    чтобы оба эндпоинта валидировали вход одинаково.
+    """
+    runtimes: dict[str, TenantRuntime] = request.app.state.runtimes
+    default_tenant_id: str = request.app.state.default_tenant_id
+    dialog: SqliteDialogStore = request.app.state.dialog
+    if payload.session_id:
+        session_id = payload.session_id
+        tenant_id = dialog.get_session_tenant(session_id)
+        if tenant_id not in runtimes:
+            tenant_id = default_tenant_id
+    else:
+        session_id = uuid.uuid4().hex
+        tenant_id = payload.tenant or default_tenant_id
+        if tenant_id not in runtimes:
+            raise HTTPException(
+                status_code=400, detail=f"неизвестный тенант {tenant_id!r}"
+            )
+        dialog.ensure_session(session_id, tenant_id=tenant_id)
+    return session_id, runtimes[tenant_id].agent
+
+
+def _sse_event(event: str, data: dict[str, Any]) -> str:
+    """Кадр Server-Sent Events: имя события и JSON-payload одной строкой."""
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 def _serve_file(path: Path, media_type: str) -> FileResponse:
@@ -379,6 +445,7 @@ def create_app(
         rest = YooKassaRestClient(active, conn, transport=rest_transport)
         dialog = SqliteDialogStore(conn)
         reservations = SqliteReservationAdapter(conn)
+        escalations = SqliteEscalationAdapter(conn)
         ms: MoySkladClient | None = None
         if active.ms_api_key:
             ms = MoySkladClient(
@@ -439,6 +506,7 @@ def create_app(
                 catalog,
                 hitl_service,
                 tenant_profile=profile,
+                escalations=escalations,
             )
             agent = AgentLoop(
                 llm,
@@ -552,6 +620,7 @@ def create_app(
         app.state.ms = ms
         app.state.dialog = dialog
         app.state.reservations = reservations
+        app.state.escalations = escalations
         app.state.inventory = inventory
         app.state.tenants = registry
         app.state.runtimes = runtimes
@@ -667,6 +736,23 @@ def create_app(
             request.app.state.settings.demo_site_dir / "site.css", "text/css"
         )
 
+    @app.get("/demo/images/{filename}")
+    async def demo_image(filename: str, request: Request) -> FileResponse:
+        """Картинка витрины: только безопасное имя файла с известным расширением.
+
+        Слэши, `..` и ведущая точка отсекаются до обращения к диску, поэтому
+        маршрут не может выйти за каталог `demo/images` и не листает каталог;
+        отсутствующий файл — 404.
+        """
+        if (
+            not _IMAGE_NAME_RE.fullmatch(filename)
+            or filename.startswith(".")
+            or ".." in filename
+        ):
+            raise HTTPException(status_code=404, detail="картинка не найдена")
+        path = request.app.state.settings.demo_site_dir / "images" / filename
+        return _serve_file(path, _IMAGE_MEDIA_TYPES[path.suffix.lower()])
+
     @app.get("/widget.js")
     async def widget_js(request: Request) -> FileResponse:
         """Скрипт встраивания виджета."""
@@ -731,25 +817,7 @@ def create_app(
                 status_code=409,
                 detail="клиентский чат не может использовать сессию РОПа",
             )
-        runtimes: dict[str, TenantRuntime] = request.app.state.runtimes
-        default_tenant_id: str = request.app.state.default_tenant_id
-        dialog: SqliteDialogStore = request.app.state.dialog
-        if payload.session_id:
-            session_id = payload.session_id
-            # Существующая сессия сохраняет свой тенант: чужой домен не
-            # подменяется параметром запроса.
-            tenant_id = dialog.get_session_tenant(session_id)
-            if tenant_id not in runtimes:
-                tenant_id = default_tenant_id
-        else:
-            session_id = uuid.uuid4().hex
-            tenant_id = payload.tenant or default_tenant_id
-            if tenant_id not in runtimes:
-                raise HTTPException(
-                    status_code=400, detail=f"неизвестный тенант {tenant_id!r}"
-                )
-            dialog.ensure_session(session_id, tenant_id=tenant_id)
-        agent: AgentLoop = runtimes[tenant_id].agent
+        session_id, agent = _select_chat_agent(payload, request)
         try:
             reply = await agent.chat(session_id, message)
         except LlmNotAllowedError as exc:
@@ -763,6 +831,86 @@ def create_app(
             "degraded": reply.degraded,
             "tool_trace": reply.tool_trace,
         }
+
+    @app.post("/api/chat/stream")
+    async def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
+        """Обработать сообщение клиента потоком SSE с индикаторами инструментов.
+
+        Валидация входа и выбор сессии/агента — те же, что у `/api/chat`.
+        События: `status` (какой инструмент выполняется), `done` (тот же JSON,
+        что отдаёт `/api/chat`) и `error` (общий текст без внутренностей).
+        Агент идёт отдельной задачей, а генератор читает очередь с коротким
+        таймаутом: клиент видит шаги по мере их выполнения, а обрыв клиента
+        отменяет задачу.
+        """
+        message = payload.message.strip()
+        if not message:
+            raise HTTPException(status_code=400, detail="message не может быть пустым")
+        if payload.session_id and payload.session_id.startswith(ROP_SESSION_PREFIX):
+            raise HTTPException(
+                status_code=409,
+                detail="клиентский чат не может использовать сессию РОПа",
+            )
+        session_id, agent = _select_chat_agent(payload, request)
+        queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+
+        def on_progress(tool_name: str, label: str) -> None:
+            """Положить событие индикатора в очередь (синхронно, из агента)."""
+            queue.put_nowait(("status", {"tool": tool_name, "message": label}))
+
+        async def run_agent() -> None:
+            """Прогнать агента и положить финальное событие `done`/`error`."""
+            try:
+                reply = await agent.chat(session_id, message, on_progress=on_progress)
+            except LlmNotAllowedError:
+                queue.put_nowait(("error", {"detail": LLM_CONFIG_ERROR_TEXT}))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — клиенту общий текст, детали в лог
+                logging.exception("SSE-чат: неожиданная ошибка агента")
+                queue.put_nowait(("error", {"detail": STREAM_ERROR_TEXT}))
+            else:
+                queue.put_nowait(
+                    (
+                        "done",
+                        {
+                            "session_id": session_id,
+                            "content": reply.content,
+                            "steps": reply.steps,
+                            "degraded": reply.degraded,
+                            "tool_trace": reply.tool_trace,
+                        },
+                    )
+                )
+
+        task = asyncio.create_task(run_agent())
+
+        async def events() -> AsyncIterator[str]:
+            """Читать очередь и отдавать кадры SSE до `done`/`error`."""
+            try:
+                while True:
+                    try:
+                        event, data = await asyncio.wait_for(queue.get(), timeout=0.1)
+                    except TimeoutError:
+                        if task.done() and queue.empty():
+                            return
+                        continue
+                    yield _sse_event(event, data)
+                    if event in ("done", "error"):
+                        return
+            finally:
+                if not task.done():
+                    task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/rop/chat", dependencies=[Depends(_require_admin)])
     async def rop_chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
@@ -795,6 +943,7 @@ def create_app(
         """Дашборд РОПа: воронка, неоплаченные, очередь, заявки, вызовы, сводка."""
         conn = _conn(request)
         worker: AutonomyWorker = request.app.state.worker
+        open_escalations = request.app.state.escalations.list_open()
         return {
             "funnel": analytics.funnel_metrics(conn),
             "unpaid": analytics.unpaid_orders(conn),
@@ -803,8 +952,54 @@ def create_app(
                 item.model_dump(mode="json")
                 for item in _hitl(request).list_requests("pending_approval")
             ],
+            "escalations": [item.to_dict() for item in open_escalations],
+            "escalations_open": len(open_escalations),
             "call_stats": analytics.external_call_stats(conn),
             "latest_digest": worker.latest_summary(),
+        }
+
+    @app.get("/api/rop/escalations", dependencies=[Depends(_require_admin)])
+    async def rop_escalations(
+        request: Request, status: str = Query(default="open")
+    ) -> dict[str, Any]:
+        """Эскалации на менеджера: по умолчанию только открытые, свежие сверху."""
+        escalations: SqliteEscalationAdapter = request.app.state.escalations
+        if status == "open":
+            items = [item.to_dict() for item in escalations.list_open()]
+        else:
+            rows = _conn(request).execute(
+                "SELECT escalation_id FROM escalations WHERE status = ? "
+                "ORDER BY created_at DESC, rowid DESC",
+                (status,),
+            ).fetchall()
+            items = [
+                item.to_dict()
+                for item in (
+                    escalations.get(str(row["escalation_id"])) for row in rows
+                )
+                if item is not None
+            ]
+        return {"items": items}
+
+    @app.post(
+        "/api/rop/escalations/{escalation_id}/resolve",
+        dependencies=[Depends(_require_admin)],
+    )
+    async def rop_escalation_resolve(
+        escalation_id: str, payload: EscalationResolve, request: Request
+    ) -> dict[str, Any]:
+        """Закрыть эскалацию менеджером; неизвестный id — 404, повтор — тот же."""
+        escalations: SqliteEscalationAdapter = request.app.state.escalations
+        try:
+            resolved = escalations.resolve(escalation_id, payload.note)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"эскалация {escalation_id!r} не найдена"
+            ) from exc
+        return {
+            "escalation_id": resolved.escalation_id,
+            "status": resolved.status,
+            "resolved_at": resolved.resolved_at,
         }
 
     @app.get("/api/moysklad/status", dependencies=[Depends(_require_admin)])
@@ -1125,6 +1320,34 @@ def create_app(
             "orders": orders,
             "change_requests": change_requests,
         }
+
+    @app.post("/api/sessions/{session_id}/escalate")
+    async def escalate_session(
+        session_id: str, payload: EscalationCreate, request: Request
+    ) -> dict[str, Any]:
+        """Передать обращение клиента менеджеру (клиентский, без ключа админа).
+
+        Контакт берётся из сессии в БД и клиенту в ответе не возвращается.
+        Нет сессии — 404; повтор по открытой причине вернёт ту же заявку.
+        """
+        row = _conn(request).execute(
+            "SELECT tenant_id, client_contact FROM sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail=f"сессия {session_id!r} не найдена"
+            )
+        tenant_id = str(row["tenant_id"] or "lumber")
+        reason = payload.reason.strip() or "client_request"
+        escalation = request.app.state.escalations.create(
+            tenant_id,
+            session_id,
+            reason,
+            summary=payload.summary.strip()[:500],
+            client_contact=str(row["client_contact"] or ""),
+        )
+        return {"escalation_id": escalation.escalation_id, "status": "open"}
 
     @app.patch("/api/sessions/{session_id}/contact")
     async def patch_contact(

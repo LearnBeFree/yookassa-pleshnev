@@ -10,6 +10,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
@@ -209,6 +212,42 @@ class Digest(BaseModel):
     ts: str
     payload: dict[str, Any] = Field(default_factory=dict)
     summary_text: str
+
+
+@dataclass(frozen=True)
+class Escalation:
+    """Заявка на связь с менеджером, созданная агентом или клиентом.
+
+    Хранит причину передачи, краткую сводку диалога и контакт клиента
+    (только для менеджера; в tool-result контакт не возвращается). `status`
+    — `open` или `resolved`; `resolved_at` заполняется при закрытии.
+    """
+
+    escalation_id: str
+    tenant_id: str
+    session_id: str
+    reason: str
+    summary: str = ""
+    client_contact: str = ""
+    status: str = "open"
+    created_at: str = ""
+    resolved_at: str | None = None
+    resolution_note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Плоское представление для JSON-ответов HTTP-слоя."""
+        return {
+            "escalation_id": self.escalation_id,
+            "tenant_id": self.tenant_id,
+            "session_id": self.session_id,
+            "reason": self.reason,
+            "summary": self.summary,
+            "client_contact": self.client_contact,
+            "status": self.status,
+            "created_at": self.created_at,
+            "resolved_at": self.resolved_at,
+            "resolution_note": self.resolution_note,
+        }
 
 
 class InventoryPort(Protocol):
@@ -1455,3 +1494,115 @@ class SqliteDigestAdapter:
             "SELECT * FROM morning_digests ORDER BY id DESC LIMIT ?", (limit,)
         ).fetchall()
         return [_row_to_digest(row) for row in rows]
+
+
+def _row_to_escalation(row: sqlite3.Row) -> Escalation:
+    """Эскалация из строки escalations."""
+    return Escalation(
+        escalation_id=str(row["escalation_id"]),
+        tenant_id=str(row["tenant_id"]),
+        session_id=str(row["session_id"]),
+        reason=str(row["reason"]),
+        summary=str(row["summary"]),
+        client_contact=str(row["client_contact"]),
+        status=str(row["status"]),
+        created_at=str(row["created_at"]),
+        resolved_at=(
+            str(row["resolved_at"]) if row["resolved_at"] is not None else None
+        ),
+        resolution_note=str(row["resolution_note"]),
+    )
+
+
+class SqliteEscalationAdapter:
+    """Заявки на связь с менеджером в SQLite: дедуп по открытой сессии и причине."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def create(
+        self,
+        tenant_id: str,
+        session_id: str,
+        reason: str,
+        summary: str = "",
+        client_contact: str = "",
+    ) -> Escalation:
+        """Создать эскалацию; открытая с тем же `reason` по сессии — та же.
+
+        Дедуп не даёт плодить заявки, если агент повторно просит менеджера в
+        том же незакрытом диалоге по той же причине: возвращается уже
+        существующая открытая эскалация.
+        """
+        existing = self._conn.execute(
+            "SELECT * FROM escalations WHERE session_id = ? AND reason = ? "
+            "AND status = 'open' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (session_id, reason),
+        ).fetchone()
+        if existing is not None:
+            return _row_to_escalation(existing)
+        escalation_id = uuid.uuid4().hex
+        created_at = datetime.now(UTC).isoformat()
+        self._conn.execute(
+            "INSERT INTO escalations (escalation_id, tenant_id, session_id, reason, "
+            "summary, client_contact, status, created_at, resolved_at, "
+            "resolution_note) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL, '')",
+            (
+                escalation_id,
+                tenant_id,
+                session_id,
+                reason,
+                summary,
+                client_contact,
+                created_at,
+            ),
+        )
+        self._conn.commit()
+        created = self.get(escalation_id)
+        if created is None:
+            raise RuntimeError("эскалация не сохранилась")
+        return created
+
+    def get(self, escalation_id: str) -> Escalation | None:
+        """Эскалация по идентификатору или None."""
+        row = self._conn.execute(
+            "SELECT * FROM escalations WHERE escalation_id = ?", (escalation_id,)
+        ).fetchone()
+        return _row_to_escalation(row) if row is not None else None
+
+    def list_open(self, tenant_id: str | None = None) -> list[Escalation]:
+        """Открытые эскалации, свежие сверху; фильтр по тенанту при передаче."""
+        if tenant_id is None:
+            rows = self._conn.execute(
+                "SELECT * FROM escalations WHERE status = 'open' "
+                "ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM escalations WHERE status = 'open' AND tenant_id = ? "
+                "ORDER BY created_at DESC, rowid DESC",
+                (tenant_id,),
+            ).fetchall()
+        return [_row_to_escalation(row) for row in rows]
+
+    def resolve(self, escalation_id: str, note: str = "") -> Escalation:
+        """Закрыть эскалацию идемпотентно; неизвестный id — `KeyError`.
+
+        Повторный resolve уже закрытой заявки не меняет `resolved_at` и
+        возвращает текущее состояние (заметку тоже не перезаписывает).
+        """
+        current = self.get(escalation_id)
+        if current is None:
+            raise KeyError(f"эскалация {escalation_id!r} не найдена")
+        if current.status != "open":
+            return current
+        self._conn.execute(
+            "UPDATE escalations SET status = 'resolved', resolved_at = ?, "
+            "resolution_note = ? WHERE escalation_id = ?",
+            (datetime.now(UTC).isoformat(), note, escalation_id),
+        )
+        self._conn.commit()
+        resolved = self.get(escalation_id)
+        if resolved is None:
+            raise RuntimeError("эскалация не сохранилась")
+        return resolved

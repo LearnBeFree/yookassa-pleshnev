@@ -665,3 +665,21 @@ async def test_moysklad_status_timeout_is_honest(
     assert payload["configured"] is True
     assert payload["healthy"] is False
     assert payload["error"]
+
+
+async def test_demo_images_served_and_traversal_blocked(tmp_path: Path) -> None:
+    """Картинки витрины раздаются по имени; слэш/`..` в имени — 404."""
+    images = tmp_path / "demo_site" / "images"
+    images.mkdir(parents=True)
+    (images / "ok.jpg").write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        served = await client.get("/demo/images/ok.jpg")
+        assert served.status_code == 200
+        assert served.headers["content-type"].startswith("image/jpeg")
+
+        assert (await client.get("/demo/images/missing.jpg")).status_code == 404
+        assert (await client.get("/demo/images/.hidden.jpg")).status_code == 404
+        traversal = await client.get("/demo/images/..%2Fapp.db")
+        assert traversal.status_code == 404

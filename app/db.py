@@ -236,6 +236,22 @@ CREATE TABLE IF NOT EXISTS pending_notifications (
     message TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS escalations (
+    escalation_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    client_contact TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    resolution_note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_escalations_tenant_status
+    ON escalations(tenant_id, status);
 """
 
 # Порядок очистки: сначала зависимые таблицы, затем родительские.
@@ -244,6 +260,7 @@ _TABLES_IN_DELETE_ORDER = (
     "carts",
     "messages",
     "pending_notifications",
+    "escalations",
     "hitl_audit_log",
     "order_change_requests",
     "stock_reservations",

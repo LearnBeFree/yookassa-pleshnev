@@ -65,7 +65,7 @@ def router(
     )
 
 
-def test_fifteen_schemas(router: ToolRouter) -> None:
+def test_sixteen_schemas(router: ToolRouter) -> None:
     schemas = router.schemas()
     names = [schema["function"]["name"] for schema in schemas]
     assert names == [
@@ -84,6 +84,7 @@ def test_fifteen_schemas(router: ToolRouter) -> None:
         "list_my_orders",
         "request_order_change",
         "request_order_cancel",
+        "escalate_to_manager",
     ]
     for schema in schemas:
         assert schema["type"] == "function"

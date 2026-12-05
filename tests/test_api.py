@@ -701,6 +701,8 @@ async def test_rop_dashboard_shape(client: httpx.AsyncClient) -> None:
         "unpaid",
         "queue",
         "pending_hitl",
+        "escalations",
+        "escalations_open",
         "call_stats",
         "latest_digest",
     }

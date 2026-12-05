@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -18,6 +19,7 @@ from app.cart_service import CartService
 from app.llm_client import LlmResult, LlmUnavailableError, PolzaLlmClient
 from app.ports import DialogStore, Message
 from app.tenants import TenantProfile
+from app.tools import progress_label
 
 MANAGER_CONTACT = "менеджер по телефону +7 (900) 000-00-00 или в чате в рабочее время"
 
@@ -64,6 +66,10 @@ SYSTEM_PROMPT = (
     "заказа менеджером. Режим оплаты и доставку меняй инструментом "
     "set_delivery_and_payment_mode; имя и контакт сохраняй save_client_contact до "
     "создания ссылки, если сервис требует контакт.\n"
+    "12. Передавай диалог менеджеру через escalate_to_manager при нестандартной "
+    "просьбе, споре или жалобе и когда клиент прямо просит человека. После передачи "
+    "честно скажи, что менеджер ответит как можно скорее в рабочее время "
+    "(пн–пт 10:00–18:00 МСК); не выдумывай другие сроки и не обещай мгновенный ответ.\n"
 )
 
 
@@ -227,7 +233,12 @@ class AgentLoop:
             session_id, Message(role="assistant", content="\n\n".join(texts))
         )
 
-    async def chat(self, session_id: str, user_text: str) -> AgentReply:
+    async def chat(
+        self,
+        session_id: str,
+        user_text: str,
+        on_progress: Callable[[str, str], None] | None = None,
+    ) -> AgentReply:
         """Обработать сообщение клиента и вернуть ответ агента.
 
         Весь цикл (все шаги модели и инструментов) ограничен общим бюджетом
@@ -235,6 +246,8 @@ class AgentLoop:
         tool_call получает tool-ответ), а клиент получает деградацию.
         Сессия РОПа принудительно приводится к префиксу `rop-`: роль и канал
         закрепляются за ней, иначе РОП-чат писал бы в клиентский диалог.
+        `on_progress` — синхронный колбэк индикатора: получает имя инструмента
+        и подпись шага перед его вызовом; ошибки колбэка не ломают чат.
         """
         if self._role == "rop" and not session_id.startswith(ROP_SESSION_PREFIX):
             session_id = f"{ROP_SESSION_PREFIX}{session_id}"
@@ -291,7 +304,7 @@ class AgentLoop:
                         return AgentReply(content=content, steps=steps, tool_trace=trace)
 
                     for call in result.tool_calls:
-                        await self._run_tool(session_id, call, trace)
+                        await self._run_tool(session_id, call, trace, on_progress)
         except TimeoutError:
             return self._degrade_on_timeout(session_id, steps, trace)
 
@@ -336,17 +349,28 @@ class AgentLoop:
         )
 
     async def _run_tool(
-        self, session_id: str, call: dict[str, Any], trace: list[dict[str, Any]]
+        self,
+        session_id: str,
+        call: dict[str, Any],
+        trace: list[dict[str, Any]],
+        on_progress: Callable[[str, str], None] | None = None,
     ) -> None:
         """Выполнить один tool_call и записать результат в историю и трассу.
 
         Любое исключение инструмента превращается в tool-result с ошибкой:
         assistant-сообщение с tool_calls обязано получить tool-ответ, иначе
         история становится невалидной и каждый следующий ход модели падает.
+        Перед dispatch вызывается индикатор `on_progress`; его ошибки
+        проглатываются — индикатор не должен ломать чат.
         """
         function = call.get("function") or {}
         name = str(function.get("name", ""))
         raw_arguments = function.get("arguments") or "{}"
+        if on_progress is not None:
+            try:
+                on_progress(name, progress_label(name))
+            except Exception:  # noqa: BLE001 — колбэк индикатора не ломает чат
+                pass
         try:
             arguments = json.loads(raw_arguments)
         except (json.JSONDecodeError, TypeError):
