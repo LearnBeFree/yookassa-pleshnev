@@ -390,21 +390,21 @@ function enterDemo() {
   els.app.classList.remove("hidden");
   els.loginError.textContent = "";
   if (els.demoBadge) els.demoBadge.classList.remove("hidden");
-  if (els.logoutBtn) els.logoutBtn.classList.add("hidden");
+  // «Выйти» в демо-режиме просто перезагружает страницу (см. bindEvents).
 }
 
 async function probeOpenDashboard() {
-  // Проба не должна подвешивать вход: медленный статус МойСклад не блокирует UI
-  // дольше таймаута — по истечении считаем, что демо-режим не подтверждён.
+  // Проба не должна подвешивать вход: медленный ответ не блокирует UI дольше
+  // таймаута — по истечении считаем, что демо-режим не подтверждён.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
   try {
-    const response = await fetch("/api/moysklad/status", {
+    const response = await fetch("/api/rop/dashboard", {
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });
-    // 200 без ключа = сервер в открытом демо-режиме; 401/503 = обычный вход.
-    // Сеть недоступна или таймаут — тоже обычный вход, повторной пробы нет.
+    // 200 без заголовков = сервер в открытом демо-режиме; 401/503 = обычный
+    // вход. Сеть недоступна или таймаут — тоже обычный вход.
     return response.status === 200;
   } catch (error) {
     return false;
@@ -798,6 +798,8 @@ async function loadDashboard(silent) {
   renderDigest(dashboard.latest_digest);
   renderUnpaid(dashboard);
   updateRequestBadge(dashboard.pending_hitl);
+  renderEscalations(dashboard.escalations);
+  updateEscalationBadge(dashboard.escalations_open);
   if (state.activeTab === "logs") renderStatusCounters();
 }
 
@@ -810,6 +812,91 @@ function updateRequestBadge(pending) {
   } else {
     els.tabRequestsBadge.textContent = "";
     els.tabRequestsBadge.classList.add("hidden");
+  }
+}
+
+/* ---------- escalations ---------- */
+
+function updateEscalationBadge(count) {
+  const total = Number(count) || 0;
+  if (els.escalationsCount) {
+    els.escalationsCount.textContent = total > 0 ? `${num(total)} открыто` : "";
+  }
+  if (!els.tabEscalationsBadge) return;
+  if (total > 0) {
+    els.tabEscalationsBadge.textContent = String(total);
+    els.tabEscalationsBadge.classList.remove("hidden");
+  } else {
+    els.tabEscalationsBadge.textContent = "";
+    els.tabEscalationsBadge.classList.add("hidden");
+  }
+}
+
+function renderEscalationCard(item) {
+  const card = el("div", { className: "request-card pending" });
+  card.appendChild(
+    el("div", { className: "request-head" }, [
+      el("div", { className: "request-title" }, [
+        el("span", { className: "mono", text: `Эскалация ${shortId(item.escalation_id)}` }),
+        el("span", { className: "status-pill status-pending_payment", text: "открыта" }),
+        el("span", { className: "tag", text: dash(item.reason) }),
+      ]),
+      el("div", { className: "muted small", text: fmtDateTime(item.created_at) }),
+    ])
+  );
+
+  card.appendChild(
+    el("div", { className: "request-grid" }, [
+      requestGridItem(
+        "Сессия",
+        el("span", { className: "mono small", text: dash(item.session_id) })
+      ),
+      requestGridItem(
+        "Контакт",
+        item.client_contact
+          ? el("span", { className: "mono small", text: String(item.client_contact) })
+          : el("span", { className: "muted", text: "—" })
+      ),
+      requestGridItem("Магазин", el("span", { text: dash(item.tenant_id) })),
+      requestGridItem("Сводка", el("span", { text: dash(item.summary) })),
+    ])
+  );
+
+  const closeBtn = el("button", {
+    className: "btn btn-success",
+    text: "Закрыть",
+    attrs: { type: "button" },
+  });
+  closeBtn.addEventListener("click", () => resolveEscalation(item.escalation_id, closeBtn));
+  card.appendChild(el("div", { className: "request-actions" }, [closeBtn]));
+  return card;
+}
+
+function renderEscalations(list) {
+  if (!els.escalationsList) return;
+  const items = Array.isArray(list) ? list : [];
+  if (!items.length) {
+    els.escalationsList.replaceChildren(
+      el("p", { className: "muted", text: "Открытых эскалаций нет." })
+    );
+    return;
+  }
+  els.escalationsList.replaceChildren(...items.map(renderEscalationCard));
+}
+
+async function resolveEscalation(escalationId, button) {
+  if (button) button.disabled = true;
+  try {
+    await api(
+      `/api/rop/escalations/${encodeURIComponent(String(escalationId))}/resolve`,
+      { method: "POST", body: { note: "закрыто из панели" } }
+    );
+    toast("Эскалация закрыта", "success");
+    await loadDashboard(true);
+  } catch (error) {
+    if (error.status === 401) return;
+    toast("Не удалось закрыть эскалацию", "error", error.detail || error.message);
+    if (button) button.disabled = false;
   }
 }
 
@@ -1774,6 +1861,8 @@ function activateTab(tab) {
   if (tab === "requests") {
     loadRequests(true);
     loadAudit(true);
+  } else if (tab === "escalations") {
+    loadDashboard(true);
   } else if (tab === "unpaid") {
     if (state.dashboard) renderUnpaid(state.dashboard);
   } else if (tab === "dialogs") {
@@ -1856,7 +1945,15 @@ function bindEvents() {
     await initialLoad();
   });
 
-  els.logoutBtn.addEventListener("click", () => logout(""));
+  els.logoutBtn.addEventListener("click", () => {
+    // Демо-стенд: форма входа скрыта, поэтому «Выйти» просто перезагружает
+    // страницу (ключей в сессии нет).
+    if (state.demoMode) {
+      window.location.reload();
+      return;
+    }
+    logout("");
+  });
 
   if (els.quickReconcile) {
     els.quickReconcile.addEventListener("click", () => runQuickCommand("reconcile"));
@@ -1957,6 +2054,9 @@ function cacheElements() {
   els.digestText = $("#digest-text");
   els.digestTs = $("#digest-ts");
   els.tabRequestsBadge = $("#tab-requests-badge");
+  els.tabEscalationsBadge = $("#tab-escalations-badge");
+  els.escalationsList = $("#escalations-list");
+  els.escalationsCount = $("#escalations-count");
   els.requestsList = $("#requests-list");
   els.requestStatus = $("#request-status");
   els.refundOrderId = $("#refund-order-id");

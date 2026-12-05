@@ -4,19 +4,22 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light" />
-    <title>ИИ-консультант</title>
+    <title>Овернайт — ИИ-консультант</title>
     <link rel="stylesheet" href="/widget.css" />
   </head>
   <body>
     <div class="app" id="app">
       <header class="header">
         <div class="header-text">
-          <div class="header-title" id="widget-brand">ИИ-консультант</div>
+          <div class="header-title" id="widget-brand">Овернайт</div>
           <div class="header-sub" id="widget-tagline">
-            Онлайн 24/7 — отвечу, посчитаю и оформлю оплату
+            ИИ-продавец 24/7 — посчитаю, оформлю оплату, передам менеджеру
           </div>
         </div>
         <div class="header-actions">
+          <button type="button" class="icon-btn" id="escalate-btn" title="Передать диалог менеджеру">
+            Позвать менеджера
+          </button>
           <button type="button" class="icon-btn" id="new-dialog" title="Новый диалог">
             Новый диалог
           </button>
@@ -25,8 +28,6 @@
           </button>
         </div>
       </header>
-
-      <nav class="tenant-bar" id="tenant-switch" aria-label="Выбор магазина"></nav>
 
       <nav class="tabs" role="tablist">
         <button type="button" class="tab is-active" id="tab-chat" role="tab" aria-selected="true">

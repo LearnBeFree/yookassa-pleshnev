@@ -3,13 +3,25 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Дашборд руководителя продаж</title>
+  <title>Овернайт — панель менеджера</title>
   <link rel="stylesheet" href="rop.css" />
 </head>
 <body>
+  <div class="stand-bar" id="stand-bar">
+    <div class="stand-bar-inner">
+      <div class="stand-bar-left">
+        <span class="stand-brand">Овернайт · демо-стенд</span>
+        <nav class="stand-tabs" aria-label="Разделы демо-стенда">
+          <a class="stand-tab" href="/demo/">Сайт клиента</a>
+          <a class="stand-tab is-active" href="/rop" aria-current="page">Панель менеджера</a>
+        </nav>
+      </div>
+    </div>
+  </div>
+
   <div class="login-screen" id="login-screen">
     <form class="login-card" id="login-form" autocomplete="off">
-      <div class="login-brand">Пиломатериалы · Ops</div>
+      <div class="login-brand">Овернайт · панель менеджера</div>
       <h1>Дашборд продаж</h1>
       <p class="login-hint">Введите ключ менеджера, чтобы открыть управляющие данные.</p>
       <label class="field-label" for="admin-key">Ключ менеджера</label>
@@ -25,7 +37,7 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-dot"></span>
-        <span>Дашборд продаж</span>
+        <span>Овернайт · панель менеджера</span>
         <span class="brand-sub">руководитель · ops</span>
         <span class="demo-badge hidden" id="demo-badge" title="Дашборд открыт без ключа: демонстрационный режим, данные синтетические">Демо-режим · синтетические данные</span>
       </div>
@@ -75,6 +87,7 @@
 
       <nav class="tabs" id="tabs" aria-label="Разделы дашборда">
         <button class="tab active" type="button" data-tab="requests">Заявки <span class="badge hidden" id="tab-requests-badge"></span></button>
+        <button class="tab" type="button" data-tab="escalations">Эскалации <span class="badge hidden" id="tab-escalations-badge"></span></button>
         <button class="tab" type="button" data-tab="unpaid">Неоплаченные и очередь</button>
         <button class="tab" type="button" data-tab="dialogs">Диалоги</button>
         <button class="tab" type="button" data-tab="chat">Чат РОПа</button>
@@ -110,6 +123,16 @@
         <div class="card">
           <div class="card-head"><h2>Аудит-лог</h2></div>
           <div id="audit-list" class="stack"><p class="muted">Загрузка…</p></div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-escalations" data-panel="escalations">
+        <div class="card">
+          <div class="card-head">
+            <h2>Эскалации на менеджера</h2>
+            <span class="muted" id="escalations-count"></span>
+          </div>
+          <div id="escalations-list" class="stack"><p class="muted">Загрузка…</p></div>
         </div>
       </section>
 

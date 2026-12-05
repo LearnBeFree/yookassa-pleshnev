@@ -60,7 +60,7 @@
   var newDialogBtn = document.getElementById("new-dialog");
   var brandEl = document.getElementById("widget-brand");
   var taglineEl = document.getElementById("widget-tagline");
-  var tenantSwitchEl = document.getElementById("tenant-switch");
+  var escalateBtn = document.getElementById("escalate-btn");
   var paymentModeEl = document.getElementById("payment-mode");
   var deliveryModeEl = document.getElementById("delivery-mode");
   var depositHintEl = document.getElementById("deposit-hint");
@@ -380,7 +380,7 @@
       depositPercentLabel(tenant) +
       "% (мин. " +
       wholeMoneyFmt.format(min) +
-      " ₽), остаток — утром при подтверждении заказа"
+      " ₽), остаток — при подтверждении заказа"
     );
   }
 
@@ -419,31 +419,9 @@
   }
 
   function renderTenantSwitch() {
-    if (!tenantSwitchEl) {
-      return;
-    }
-    tenantSwitchEl.textContent = "";
-    for (var i = 0; i < state.tenants.length; i += 1) {
-      var tenant = state.tenants[i];
-      if (!tenant || !tenant.tenant_id) {
-        continue;
-      }
-      var btn = el(
-        "button",
-        "tenant-btn" + (tenant.tenant_id === state.tenantId ? " is-active" : ""),
-        String(tenant.brand_name || tenant.display_name || tenant.tenant_id)
-      );
-      btn.type = "button";
-      btn.setAttribute(
-        "aria-pressed",
-        tenant.tenant_id === state.tenantId ? "true" : "false"
-      );
-      btn.dataset.tenant = String(tenant.tenant_id);
-      btn.addEventListener("click", function () {
-        switchTenant(this.dataset.tenant, { notifyHost: true });
-      });
-      tenantSwitchEl.appendChild(btn);
-    }
+    /* Внутренний переключатель магазинов убран: единственный переключатель
+     * живёт в чёрной полосе демо-стенда и передаёт тенант сюда через
+     * postMessage / LumberWidget.setTenant. */
   }
 
   function applyTenantBranding() {
@@ -452,11 +430,22 @@
       return;
     }
     var brand = String(tenant.display_name || tenant.brand_name || "");
-    if (brandEl && brand) {
-      brandEl.textContent = brand;
+    /* Бренд виджета — «Овернайт»; название магазина уходит в подпись. */
+    if (brandEl && !brandEl.textContent) {
+      brandEl.textContent = "Овернайт";
     }
-    if (taglineEl && tenant.tagline) {
-      taglineEl.textContent = String(tenant.tagline);
+    if (taglineEl) {
+      var parts = [];
+      if (brand) {
+        parts.push(brand);
+      }
+      if (tenant.tagline) {
+        parts.push(String(tenant.tagline));
+      }
+      taglineEl.textContent = parts.join(" — ") || "ИИ-продавец 24/7";
+    }
+    if (document.documentElement && document.documentElement.dataset) {
+      document.documentElement.dataset.tenant = tenant.tenant_id || "lumber";
     }
     if (depositHintEl) {
       depositHintEl.textContent = depositTermsText(tenant);
@@ -687,6 +676,21 @@
     messagesEl.appendChild(wrap);
     scrollToBottom();
     return wrap;
+  }
+
+  /* Одна строка прогресса на всё время хода: каждый `status` из SSE
+   * заменяет текст предыдущего, `done`/ошибка её убирают. */
+  function setProgress(node, text) {
+    if (!node || !text) {
+      return;
+    }
+    var bubble = node.firstChild;
+    if (!bubble) {
+      return;
+    }
+    bubble.textContent = text;
+    node.classList.add("msg-progress");
+    scrollToBottom();
   }
 
   function removeNode(node) {
@@ -1524,7 +1528,7 @@
       box.appendChild(breakdownRow("Депозит", fmtMoney(order.deposit_rub)));
       box.appendChild(breakdownRow("Оплачено", fmtMoney(order.paid_rub)));
       box.appendChild(
-        breakdownRow("Остаток к утру", fmtMoney(order.remaining_rub), "strong")
+        breakdownRow("Остаток к оплате", fmtMoney(order.remaining_rub), "strong")
       );
     } else {
       var paid = Number(order.paid_rub);
@@ -1840,9 +1844,138 @@
     }
   }
 
-  /* Единая отправка в /api/chat. Эхо рисуется сразу и помечается «в полёте»;
-   * ответ сервера не дублируем вручную — после завершения запроса транскрипт
-   * подтягивается из state и сверяется по содержимому.
+  /* Разбор одного SSE-потока: кадры разделены пустой строкой, поля `event:`
+   * и `data:` (data может быть многострочным). Возвращает недочитанный
+   * хвост буфера. */
+  function consumeSseBuffer(buffer, onEvent) {
+    var rest = buffer;
+    var boundary = rest.indexOf("\n\n");
+    while (boundary !== -1) {
+      var frame = rest.slice(0, boundary);
+      rest = rest.slice(boundary + 2);
+      var eventName = "message";
+      var dataLines = [];
+      frame.split("\n").forEach(function (line) {
+        if (line.indexOf("event:") === 0) {
+          eventName = line.slice(6).trim();
+        } else if (line.indexOf("data:") === 0) {
+          dataLines.push(line.slice(5).trim());
+        }
+      });
+      if (dataLines.length) {
+        var payload = null;
+        try {
+          payload = JSON.parse(dataLines.join("\n"));
+        } catch (parseError) {
+          payload = null;
+        }
+        onEvent(eventName, payload);
+      }
+      boundary = rest.indexOf("\n\n");
+    }
+    return rest;
+  }
+
+  /* POST /api/chat/stream с чтением SSE через fetch + ReadableStream
+   * (EventSource не умеет POST). Промис резолвится финальным `done` или
+   * отклоняется: обрыв/ошибка/недоступность — повод для одного fallback. */
+  function streamChat(body, onStatus) {
+    var controller = new AbortController();
+    var timer = setTimeout(function () {
+      controller.abort();
+    }, CHAT_TIMEOUT_MS);
+    function finish() {
+      clearTimeout(timer);
+    }
+    return fetch("/api/chat/stream", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    }).then(
+      function (resp) {
+        var contentType = resp.headers.get("content-type") || "";
+        if (
+          !resp.ok ||
+          !resp.body ||
+          contentType.indexOf("text/event-stream") === -1
+        ) {
+          finish();
+          throw new Error("stream unavailable");
+        }
+        var reader = resp.body.getReader();
+        var decoder = new TextDecoder("utf-8");
+        var buffer = "";
+        var done = null;
+        var streamError = null;
+        function pump() {
+          return reader.read().then(function (chunk) {
+            if (chunk.done) {
+              if (done) {
+                return done;
+              }
+              throw new Error(streamError || "stream interrupted");
+            }
+            buffer += decoder.decode(chunk.value, { stream: true });
+            buffer = consumeSseBuffer(buffer, function (eventName, payload) {
+              if (eventName === "status") {
+                if (payload && payload.message) {
+                  onStatus(String(payload.message));
+                }
+              } else if (eventName === "done") {
+                done = payload || {};
+              } else if (eventName === "error") {
+                streamError =
+                  payload && payload.detail
+                    ? String(payload.detail)
+                    : "ошибка сервиса";
+              }
+            });
+            return pump();
+          });
+        }
+        return pump().then(function (result) {
+          finish();
+          try {
+            reader.cancel();
+          } catch (cancelError) {
+            /* поток уже закрыт */
+          }
+          return result;
+        }, function (error) {
+          finish();
+          throw error;
+        });
+      },
+      function (error) {
+        finish();
+        throw error;
+      }
+    );
+  }
+
+  /* Обычный POST /api/chat — резервный путь, если поток недоступен. */
+  function plainChat(body) {
+    return apiFetch("/api/chat", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }).then(function (resp) {
+      if (!resp.ok) {
+        return readDetail(resp).then(function (detail) {
+          throw new Error(detail || "чат недоступен");
+        });
+      }
+      return resp.json();
+    });
+  }
+
+  /* Единая отправка: сначала поток с индикаторами, при сбое — один
+   * прозрачный повтор через /api/chat. Эхо рисуется сразу и помечается
+   * «в полёте»; ответ сервера не дублируем вручную — после завершения
+   * запроса транскрипт подтягивается из state и сверяется по содержимому.
    *
    * Single-flight: пока запрос в полёте, повторный вызов (сохранение контакта
    * новичком, повторный Enter) получает тот же промис и НЕ открывает вторую
@@ -1863,29 +1996,48 @@
       /* tenant применяется сервером только при создании новой сессии. */
       body.tenant = state.tenantId;
     }
-    var chain = apiFetch("/api/chat", {
-      method: "POST",
-      body: JSON.stringify(body),
+    var chain = streamChat(body, function (text) {
+      setProgress(typing, text);
     })
-      .then(function (resp) {
-        removeNode(typing);
-        if (!resp.ok) {
-          return readDetail(resp).then(function (detail) {
-            failEcho(
-              echo,
-              detail || "Сервис не ответил, попробуйте ещё раз или позвоните",
-              opts
-            );
-            return null;
-          });
-        }
-        return resp.json().then(function (data) {
-          if (data.session_id) {
-            setSession(data.session_id);
+      .then(
+        function (data) {
+          removeNode(typing);
+          if (data && data.session_id) {
+            setSession(String(data.session_id));
           }
           return state.sessionId;
-        });
-      })
+        },
+        function (streamError) {
+          /* Поток недоступен или оборвался — один прозрачный fallback. */
+          var streamDetail =
+            streamError &&
+            streamError.message &&
+            streamError.message !== "stream unavailable" &&
+            streamError.message !== "stream interrupted"
+              ? streamError.message
+              : "";
+          return plainChat(body).then(
+            function (data) {
+              removeNode(typing);
+              if (data && data.session_id) {
+                setSession(String(data.session_id));
+              }
+              return state.sessionId;
+            },
+            function (error) {
+              removeNode(typing);
+              failEcho(
+                echo,
+                streamDetail ||
+                  (error && error.message) ||
+                  "Сервис не ответил, попробуйте ещё раз или позвоните",
+                opts
+              );
+              return null;
+            }
+          );
+        }
+      )
       .catch(function () {
         removeNode(typing);
         failEcho(
@@ -1939,6 +2091,50 @@
     inputEl.value = "";
     autoGrow();
     postChat(message, {});
+  }
+
+  /* «Позвать менеджера»: POST эскалации и системная реплика в ленте.
+   * Ошибка не роняет чат — только нейтральный тост. */
+  function escalateToManager() {
+    if (!state.sessionId) {
+      showToast("Сначала напишите сообщение — затем передадим менеджеру");
+      return;
+    }
+    if (escalateBtn) {
+      escalateBtn.disabled = true;
+    }
+    apiFetch(
+      "/api/sessions/" + encodeURIComponent(state.sessionId) + "/escalate",
+      {
+        method: "POST",
+        body: JSON.stringify({ reason: "client_request" }),
+      }
+    )
+      .then(function (resp) {
+        if (!resp.ok) {
+          return readDetail(resp).then(function (detail) {
+            showToast(detail || "Не удалось передать менеджеру");
+          });
+        }
+        return resp.json().then(function () {
+          removeEmptyState();
+          var entry = commitEntry(
+            "system",
+            "Передал менеджеру: ответит как можно скорее в рабочее время (пн–пт 10:00–18:00 МСК)."
+          );
+          /* Локальная запись: сервер эту реплику не хранит. */
+          entry.local = true;
+          showToast("Передал менеджеру");
+        });
+      })
+      .catch(function () {
+        showToast("Не удалось передать менеджеру, попробуйте ещё раз");
+      })
+      .then(function () {
+        if (escalateBtn) {
+          escalateBtn.disabled = false;
+        }
+      });
   }
 
   /* --- состояние ------------------------------------------------------ */
@@ -2267,6 +2463,9 @@
   });
 
   document.getElementById("new-dialog").addEventListener("click", startNewDialog);
+  if (escalateBtn) {
+    escalateBtn.addEventListener("click", escalateToManager);
+  }
   document.getElementById("close-btn").addEventListener("click", function () {
     postToHost("close");
   });

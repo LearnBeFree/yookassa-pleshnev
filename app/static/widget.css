@@ -12,6 +12,23 @@
   --danger: #d64545;
 }
 
+/* Тема «ГранитПро»: карминовые акценты в шапке, вкладках, кнопках и чипах. */
+html[data-tenant="tiles"] {
+  --accent: #C62828;
+  --accent-dark: #8E1B1B;
+  --soft: #fdeeee;
+}
+
+html[data-tenant="tiles"] .chip {
+  border-color: #f0c4c4;
+  background: #fdeeee;
+  color: var(--accent-dark);
+}
+
+html[data-tenant="tiles"] .chip:hover {
+  background: #fadada;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -65,6 +82,13 @@ body {
   align-items: center;
   gap: 6px;
   flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+#escalate-btn {
+  font-size: 11px;
+  padding: 5px 7px;
 }
 
 .icon-btn {
@@ -270,6 +294,13 @@ body {
 
 .typing .msg-bubble {
   color: var(--muted);
+}
+
+/* Строка прогресса из SSE: тот же пузырь, но текст статуса инструмента. */
+.msg-progress .msg-bubble {
+  color: var(--accent-dark);
+  background: var(--soft);
+  font-style: italic;
 }
 
 .typing-dots::after {
