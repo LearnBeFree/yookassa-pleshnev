@@ -603,6 +603,12 @@ class MoySkladInventoryAdapter:
                 continue
             raw = row.get("stock")
             if raw is None:
+                # `quantity` = stock − reserve: кэшировать его нельзя, иначе
+                # локальные резервы вычтутся второй раз. Пропуск артикула
+                # уводит его в локальный fallback — это честнее, чем
+                # показывать распроданную позицию.
+                if float(row.get("reserve") or 0):
+                    continue
                 raw = row.get("quantity")
             cache[article] = int(float(raw or 0))
         self._cache = cache

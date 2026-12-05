@@ -49,7 +49,7 @@ DEMO_NON_RU_ALLOWLIST: frozenset[str] = frozenset(
 DEMO_NON_RU_PROVIDER_LABEL = "demo-non-ru"
 
 # reasoning_effort для демо-модели: выбрано живым замером латентности и
-# качества tool-calling (см. отчёт) — "low" держит медиану < 8 с при
+# качества tool-calling — "low" держит медиану < 8 с при
 # корректном tool_call в каждом вызове.
 DEMO_NON_RU_REASONING_EFFORT = "low"
 
@@ -234,7 +234,7 @@ def _resolve_call(
 
 
 class PolzaLlmClient:
-    """Клиент Polza: primary → backup, только RU-провайдеры."""
+    """Клиент Polza: primary → backup; по умолчанию только RU-провайдеры."""
 
     def __init__(
         self,

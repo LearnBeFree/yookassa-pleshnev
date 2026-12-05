@@ -64,7 +64,15 @@ def progress_label(tool_name: str) -> str:
 
 
 _CONTACT_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+# Кандидат в телефон: ведущая 7/8 и 10 цифр, разделённых пробелами,
+# дефисами или скобками. Дальше форма проверяется строго по группам
+# (1-3-3-2-2 или 3-3-2-2), чтобы набор чисел через пробел не считался
+# телефоном: «7 6000 150 450» контактом не является.
 _CONTACT_PHONE_RE = re.compile(r"\+?[78][\d\s\-()]{10,18}")
+_PHONE_STRICT_RE = re.compile(
+    r"^\+?[78][\s\-()]{0,2}\d{3}[\s\-()]{0,2}\d{3}"
+    r"[\s\-()]{0,2}\d{2}[\s\-()]{0,2}\d{2}$"
+)
 
 
 def extract_contact(text: str) -> str | None:
@@ -72,16 +80,19 @@ def extract_contact(text: str) -> str | None:
 
     Модель регулярно передаёт контакт вместе с пояснением («Иван, телефон
     +7 …»), поэтому кандидат ищется внутри строки, а не только как вся
-    строка. Телефон принимается, если после очистки он приводится к E.164
-    (11 цифр, ведущая 7/8) — тот же рисунок, что уйдёт в чек. Возвращается
+    строка. Телефон принимается, только если его группы цифр образуют
+    телефонный рисунок (1-3-3-2-2 или 3-3-2-2) — тот же, что уйдёт в чек:
+    произвольные числа из текста контактом не становятся. Возвращается
     нормализованный телефон (`+7…`) или email, иначе `None`.
     """
     text = text.strip()
-    if "@" in text:
-        email = _CONTACT_EMAIL_RE.search(text)
-        return email.group(0) if email else None
-    candidates = [text, *(m.group(0) for m in _CONTACT_PHONE_RE.finditer(text))]
-    for candidate in candidates:
+    email = _CONTACT_EMAIL_RE.search(text)
+    if email:
+        return email.group(0).rstrip(".,;:!?")
+    for match in _CONTACT_PHONE_RE.finditer(text):
+        candidate = match.group(0).strip()
+        if not _PHONE_STRICT_RE.match(candidate):
+            continue
         digits = re.sub(r"\D", "", candidate)
         if len(digits) != 11 or digits[0] not in ("7", "8"):
             continue

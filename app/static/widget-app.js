@@ -488,7 +488,6 @@
     out = out.replace(SKU_IN_PARENS_RE, "");
     out = out.replace(BARE_SKU_RE, "");
     out = out.replace(EMOJI_RE, "");
-    out = out.replace(/депозит\s+20\s*%/gi, "депозит");
     out = out.replace(/[ \t]{2,}/g, " ");
     out = out.replace(/[ \t]+([.,;:!?])/g, "$1");
     return out;

@@ -27,7 +27,7 @@ from app.ports import (
 )
 from app.receipt_mapper import ReceiptValidationError, normalize_phone
 from app.tenants import TenantProfile, TenantRegistry
-from app.tools import ToolRouter, _contact_is_valid
+from app.tools import ToolRouter, _contact_is_valid, extract_contact
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 TENANTS_DIR = CONFIG_DIR / "tenants"
@@ -580,6 +580,33 @@ async def test_save_client_contact_result_is_masked(
     masked, _ = _mask_messages(messages)
     payload = json.dumps(masked, ensure_ascii=False)
     assert "79001234567" not in payload
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "нужно 7 досок, длина 6000, ширина 150, цена 450 руб",
+        "8 досок по 2500 итого 20000 плюс 7 крепежей",
+        "7 шт артикул 1234567890",
+        "7 6000 150 450",
+    ],
+)
+def test_extract_contact_ignores_plain_numbers(text: str) -> None:
+    """Набор чисел из реплики — не телефон: контакт не подменяется молча."""
+    assert extract_contact(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Иван, телефон +7 916 555-12-34", "+79165551234"),
+        ("тел.: 8 (916) 555-12-34", "+79165551234"),
+        ("+79165551234 доб. 5", "+79165551234"),
+        ("почта ivan@mail.ru,", "ivan@mail.ru"),
+    ],
+)
+def test_extract_contact_finds_contact_in_sentence(text: str, expected: str) -> None:
+    assert extract_contact(text) == expected
 
 
 @pytest.mark.parametrize(
