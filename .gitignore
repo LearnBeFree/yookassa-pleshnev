@@ -12,3 +12,7 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 uv.lock
+backups/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

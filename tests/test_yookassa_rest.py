@@ -372,17 +372,30 @@ async def test_log_written_without_secrets(
 
 @pytest.mark.live
 async def test_live_rest_get_payment() -> None:
-    """Живой вызов песочницы: создать платёж через MCP и прочитать через REST."""
+    """Живой вызов песочницы: создать платёж через MCP и прочитать через REST.
+
+    Магазин настроен на чеки 54-ФЗ: `create_payment` без `receipt` отклоняется
+    сервером, поэтому чек собирается через mapper.
+    """
     from app.config import load_settings
     from app.mcp_client import YooKassaMcpClient
+    from app.receipt_mapper import ReceiptLine, build_payment_receipt
 
     live = load_settings()
     connection = connect(live.db_path)
     init_schema(connection)
     mcp = YooKassaMcpClient(live, connection)
     rest = YooKassaRestClient(live, connection)
+    receipt = build_payment_receipt(
+        [ReceiptLine("lumber live test", 1, 10.0)],
+        10.0,
+        customer_email="live-test@example.com",
+        tax_system_code=live.tax_system_code,
+    )
     try:
-        created = await mcp.create_payment("10.00", "lumber live rest test")
+        created = await mcp.create_payment(
+            "10.00", "lumber live rest test", receipt=receipt
+        )
         fetched = await rest.get_payment(created.id)
         assert fetched["id"] == created.id
         assert fetched["status"] in {"pending", "waiting_for_capture", "succeeded"}
