@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Дашборд руководителя продаж</title>
+  <link rel="stylesheet" href="rop.css" />
+</head>
+<body>
+  <div class="login-screen" id="login-screen">
+    <form class="login-card" id="login-form" autocomplete="off">
+      <div class="login-brand">Пиломатериалы · Ops</div>
+      <h1>Дашборд продаж</h1>
+      <p class="login-hint">Введите ключ менеджера, чтобы открыть управляющие данные.</p>
+      <label class="field-label" for="admin-key">Ключ менеджера</label>
+      <input class="input" id="admin-key" type="password" autocomplete="off" placeholder="Ключ менеджера" />
+      <label class="field-label" for="operator-secret">Секрет оператора (необязательно)</label>
+      <input class="input" id="operator-secret" type="password" autocomplete="off" placeholder="Для сброса базы" />
+      <button class="btn btn-primary btn-block" id="login-btn" type="submit">Войти</button>
+      <div class="login-error" id="login-error" role="alert"></div>
+    </form>
+  </div>
+
+  <div class="app hidden" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Дашборд продаж</span>
+        <span class="brand-sub">руководитель · ops</span>
+        <span class="demo-badge hidden" id="demo-badge" title="Дашборд открыт без ключа: демонстрационный режим, данные синтетические">Демо-режим · синтетические данные</span>
+      </div>
+      <div class="toolbar">
+        <button class="btn" type="button" data-action="seed-night">Ночной сид</button>
+        <button class="btn" type="button" data-action="tick">Тик автономности</button>
+        <button class="btn" type="button" data-action="remind-all">Напомнить всем</button>
+        <button class="btn btn-danger-ghost" type="button" data-action="reset">Сброс БД</button>
+        <label class="toggle"><input type="checkbox" id="auto-refresh" /> <span>Автообновление 10 с</span></label>
+        <button class="btn" type="button" data-action="refresh">Обновить</button>
+        <button class="btn btn-ghost" type="button" id="logout-btn">Выйти</button>
+      </div>
+    </header>
+
+    <div class="banner hidden" id="banner" role="status"></div>
+
+    <main class="layout">
+      <section class="kpi-row" id="kpi" aria-label="Ключевые показатели"></section>
+
+      <section class="ops-row" aria-label="Интеграции и быстрые действия">
+        <div class="card ms-card">
+          <div class="card-head"><h2>МойСклад</h2><span class="muted small" id="ms-ts"></span></div>
+          <div class="ms-body" id="ms-body"><p class="muted">Загрузка…</p></div>
+        </div>
+        <div class="card quick-card">
+          <div class="card-head"><h2>Быстрые действия РОП-агента</h2></div>
+          <div class="quick-actions">
+            <button class="btn" type="button" id="quick-reconcile">Сверка с ЮKassa</button>
+            <button class="btn" type="button" id="quick-ms-status">Статус МойСклад</button>
+          </div>
+          <div class="quick-result" id="quick-result">
+            <p class="muted small">Нажмите кнопку — ответ придёт от РОП-агента по фактическим данным.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="overview">
+        <div class="card funnel-card">
+          <div class="card-head"><h2>Воронка за 24 ч</h2></div>
+          <div class="funnel" id="funnel"></div>
+        </div>
+        <div class="card digest-card">
+          <div class="card-head"><h2>Последняя сводка</h2><span class="muted" id="digest-ts"></span></div>
+          <pre class="digest-text" id="digest-text">Сводки пока нет.</pre>
+        </div>
+      </section>
+
+      <nav class="tabs" id="tabs" aria-label="Разделы дашборда">
+        <button class="tab active" type="button" data-tab="requests">Заявки <span class="badge hidden" id="tab-requests-badge"></span></button>
+        <button class="tab" type="button" data-tab="unpaid">Неоплаченные и очередь</button>
+        <button class="tab" type="button" data-tab="dialogs">Диалоги</button>
+        <button class="tab" type="button" data-tab="chat">Чат РОПа</button>
+        <button class="tab" type="button" data-tab="logs">Логи внешних вызовов</button>
+      </nav>
+
+      <section class="panel active" id="panel-requests" data-panel="requests">
+        <div class="card">
+          <div class="card-head">
+            <h2>Заявки на изменение заказов</h2>
+            <label class="inline-field">Статус
+              <select class="select" id="request-status">
+                <option value="pending_approval">Ожидают решения</option>
+                <option value="failed">С ошибкой</option>
+                <option value="executed">Исполненные</option>
+                <option value="rejected">Отклонённые</option>
+                <option value="">Все</option>
+              </select>
+            </label>
+          </div>
+          <div id="requests-list" class="stack"><p class="muted">Загрузка…</p></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>История возвратов по заказу</h2></div>
+          <div class="row-inline">
+            <input class="input" id="refund-order-id" placeholder="ID заказа" autocomplete="off" />
+            <button class="btn" type="button" id="refund-btn">Показать возвраты</button>
+          </div>
+          <div id="refund-result" class="stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Аудит-лог</h2></div>
+          <div id="audit-list" class="stack"><p class="muted">Загрузка…</p></div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-unpaid" data-panel="unpaid">
+        <div class="card">
+          <div class="card-head"><h2>Неоплаченные заказы</h2><span class="muted" id="unpaid-count"></span></div>
+          <div class="table-wrap"><table class="table" id="unpaid-table"></table></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Очередь платежей</h2><span class="muted" id="queue-count"></span></div>
+          <div class="table-wrap"><table class="table" id="queue-table"></table></div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-dialogs" data-panel="dialogs">
+        <div class="dialogs-layout">
+          <div class="card session-list-card">
+            <div class="card-head"><h2>Сессии клиентов</h2><button class="btn btn-sm" type="button" id="sessions-refresh">Обновить</button></div>
+            <div class="session-list" id="session-list"><p class="muted">Загрузка…</p></div>
+          </div>
+          <div class="card session-detail-card">
+            <div id="session-detail" class="session-detail"><p class="muted">Выберите диалог слева.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-chat" data-panel="chat">
+        <div class="card chat-card">
+          <div class="card-head"><h2>Чат с РОП-агентом</h2><span class="muted">только чтение · вопросы по данным</span></div>
+          <div class="chat-log" id="chat-log"></div>
+          <div class="chips" id="chat-chips">
+            <button class="chip" type="button">Что накопалось за ночь?</button>
+            <button class="chip" type="button">Кто не оплатил?</button>
+            <button class="chip" type="button">Покажи платежи в ЮKassa</button>
+            <button class="chip" type="button">Сверь оплаты с ЮKassa</button>
+            <button class="chip" type="button">Статус МойСклад</button>
+          </div>
+          <form class="chat-form" id="chat-form">
+            <textarea class="input chat-input" id="chat-input" rows="2" placeholder="Спросите про воронку, оплаты, заявки…" autocomplete="off"></textarea>
+            <button class="btn btn-primary" type="submit" id="chat-send">Отправить</button>
+          </form>
+          <div class="chat-wait hidden" id="chat-wait">Агент обрабатывает запрос…</div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-logs" data-panel="logs">
+        <div class="card">
+          <div class="card-head">
+            <h2>Внешние вызовы</h2>
+            <div class="filters">
+              <label class="inline-field">Сервис <select class="select" id="log-service"><option value="">Все</option></select></label>
+              <label class="inline-field">Статус <select class="select" id="log-status"><option value="">Все</option></select></label>
+              <button class="btn btn-sm" id="logs-refresh" type="button">Обновить</button>
+            </div>
+          </div>
+          <div class="status-counters" id="status-counters"></div>
+          <div class="table-wrap"><table class="table" id="logs-table"></table></div>
+        </div>
+      </section>
+    </main>
+
+    <div class="toasts" id="toasts"></div>
+  </div>
+
+  <script src="rop-app.js"></script>
+</body>
+</html>

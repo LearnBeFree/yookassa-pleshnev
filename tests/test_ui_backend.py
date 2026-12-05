@@ -1,0 +1,667 @@
+"""Тесты бэкенда для виджета, дашборда РОПа и демо-витрины.
+
+Покрывают: миграцию контакта в `sessions`, `peek_notifications` и контакт
+в `SqliteDialogStore`, публичный `/api/catalog`, `/api/sessions/{id}/state`
+(включая 409/404), `PATCH /api/sessions/{id}/contact` (400/409/успех),
+дедлайн тика автономности на медленном транспорте, origins из окружения и
+статические маршруты (404/200/307).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app import analytics
+from app.autonomy import AutonomyWorker, build_night_seed, summary_text
+from app.cart_service import CartService
+from app.catalog import Catalog
+from app.config import Settings, load_settings
+from app.db import connect, init_schema, load_kb_articles, reset_and_seed
+from app.hitl_service import HitlService
+from app.main import create_app
+from app.mcp_client import YooKassaMcpClient
+from app.ports import (
+    ChangeRequest,
+    Message,
+    Order,
+    SqliteChangeRequestAdapter,
+    SqliteDialogStore,
+    SqliteDigestAdapter,
+    SqliteInventoryAdapter,
+    SqliteOrderAdapter,
+    SqliteReminderAdapter,
+    SqliteReservationAdapter,
+)
+
+CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+ADMIN_KEY = "test-admin-key"
+SESSION = "s-ui"
+ROP_SESSION = "rop-test"
+
+
+def _settings(tmp_path: Path, **overrides: Any) -> Settings:
+    """Настройки с временной БД и заглушками секретов."""
+    base: dict[str, Any] = dict(
+        polza_api_key="test-polza-key",
+        polza_base_url="https://polza.test/api/v1",
+        yookassa_mcp_token="test-mcp-token",
+        yookassa_mcp_url="https://mcp.test",
+        yookassa_shop_id="123456",
+        yookassa_api_secret="test-rest-secret",
+        yookassa_api_base_url="https://api.test/v3",
+        autonomy_enabled=False,
+        admin_api_key=ADMIN_KEY,
+        db_path=tmp_path / "data" / "app.db",
+        catalog_path=CONFIG_DIR / "catalog.json",
+        kb_path=CONFIG_DIR / "kb.json",
+        static_dir=tmp_path / "static",
+        demo_site_dir=tmp_path / "demo_site",
+    )
+    base.update(overrides)
+    return Settings(**base)
+
+
+def _app(settings: Settings) -> FastAPI:
+    return create_app(settings)
+
+
+async def _client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"X-Admin-Key": ADMIN_KEY},
+        ) as client:
+            yield client
+
+
+# --- миграция контакта ----------------------------------------------------
+
+
+def test_init_schema_migrates_sessions_contact(tmp_path: Path) -> None:
+    """Старая схема без контакта мигрирует, данные сохраняются."""
+    connection = connect(tmp_path / "data" / "app.db")
+    try:
+        connection.execute(
+            """
+            CREATE TABLE sessions (
+                session_id TEXT PRIMARY KEY,
+                role TEXT NOT NULL DEFAULT 'client',
+                channel TEXT NOT NULL DEFAULT 'widget',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO sessions (session_id, created_at) VALUES ('s1', 'now')"
+        )
+        connection.commit()
+
+        init_schema(connection)
+
+        columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(sessions)")
+        }
+        assert {"client_name", "client_contact"} <= columns
+        row = connection.execute(
+            "SELECT client_name, client_contact FROM sessions WHERE session_id = 's1'"
+        ).fetchone()
+        assert row is not None
+        assert row["client_name"] == ""
+        assert row["client_contact"] == ""
+        # Повторная миграция идемпотентна.
+        init_schema(connection)
+    finally:
+        connection.close()
+
+
+# --- dialog store: peek и контакт ----------------------------------------
+
+
+def test_peek_notifications_does_not_drain(tmp_path: Path) -> None:
+    connection = connect(tmp_path / "data" / "app.db")
+    try:
+        init_schema(connection)
+        store = SqliteDialogStore(connection)
+        store.ensure_session(SESSION)
+        store.queue_notification(SESSION, "первое")
+        store.queue_notification(SESSION, "второе")
+
+        peeked = store.peek_notifications(SESSION)
+        assert [entry["text"] for entry in peeked] == ["первое", "второе"]
+        assert all(isinstance(entry["id"], int) for entry in peeked)
+        # peek не удаляет: повторный peek отдаёт те же уведомления.
+        assert store.peek_notifications(SESSION) == peeked
+        # Дренит только агентный цикл.
+        assert store.drain_notifications(SESSION) == ["первое", "второе"]
+        assert store.peek_notifications(SESSION) == []
+    finally:
+        connection.close()
+
+
+def test_set_and_get_contact(tmp_path: Path) -> None:
+    connection = connect(tmp_path / "data" / "app.db")
+    try:
+        init_schema(connection)
+        store = SqliteDialogStore(connection)
+        store.ensure_session(SESSION)
+        assert store.get_contact(SESSION) == ("", "")
+
+        store.set_contact(SESSION, "Иван", "+7 900 000-00-02")
+        assert store.get_contact(SESSION) == ("Иван", "+7 900 000-00-02")
+
+        # `ensure_session` (в т.ч. повторный) не теряет контакт.
+        store.ensure_session(SESSION)
+        assert store.get_contact(SESSION) == ("Иван", "+7 900 000-00-02")
+        assert store.get_contact("нет-такой") is None
+    finally:
+        connection.close()
+
+
+# --- публичный каталог ----------------------------------------------------
+
+
+async def test_api_catalog_returns_stock(tmp_path: Path) -> None:
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        response = await client.get("/api/catalog")
+        assert response.status_code == 200
+        body = response.json()
+        assert set(body) == {"meta", "lumber", "services", "piece_goods"}
+        assert body["meta"]["synthetic"] is True
+
+        lumber = {item["sku"]: item for item in body["lumber"]}
+        # DECK-45-140: 80 + 100 + 2 по длинам (сид под ночной демо-резерв).
+        assert lumber["DECK-45-140"]["stock_pieces"] == 182
+        assert lumber["PLANED-20-90"]["stock_pieces"] == 30
+        # Услуги и штучные товары остатка не имеют — 0.
+        assert {item["sku"] for item in body["services"]} >= {"PAINT"}
+        screw = {item["sku"]: item for item in body["piece_goods"]}
+        assert screw["SCREW-5-50-100"]["stock_pieces"] == 0
+
+
+# --- состояние сессии -----------------------------------------------------
+
+
+def _seed_session_state(app: FastAPI) -> None:
+    """Сессия с историей, буфером уведомлений и заказом."""
+    conn: sqlite3.Connection = app.state.conn
+    store = SqliteDialogStore(conn)
+    store.ensure_session(SESSION)
+    store.append_message(SESSION, Message(role="user", content="Нужны доски"))
+    store.append_message(SESSION, Message(role="assistant", content="Посчитал"))
+    store.append_message(SESSION, Message(role="tool", content="", tool_call_id="c1"))
+    store.queue_notification(SESSION, "Оплата получена")
+    order = Order(
+        order_id="ord-ui-1",
+        session_id=SESSION,
+        status="pending_payment",
+        total_rub=900.0,
+        created_at="2026-11-20T00:00:00+00:00",
+        updated_at="2026-11-20T00:00:00+00:00",
+    )
+    SqliteOrderAdapter(conn).create_order(order)
+
+
+async def test_session_state_shape(tmp_path: Path) -> None:
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        _seed_session_state(app)
+        response = await client.get(f"/api/sessions/{SESSION}/state")
+        assert response.status_code == 200
+        body = response.json()
+        assert set(body) == {
+            "session_id",
+            "tenant_id",
+            "client_name",
+            "client_contact",
+            "require_contact",
+            "messages",
+            "notifications",
+            "cart",
+            "orders",
+            "change_requests",
+        }
+        # Только user/assistant с текстом; tool и пустые отброшены.
+        assert body["messages"] == [
+            {"role": "user", "content": "Нужны доски"},
+            {"role": "assistant", "content": "Посчитал"},
+        ]
+        assert [item["text"] for item in body["notifications"]] == ["Оплата получена"]
+        assert body["cart"]["session_id"] == SESSION
+        assert [order["order_id"] for order in body["orders"]] == ["ord-ui-1"]
+        assert body["change_requests"] == []
+        # peek не дренит: агентный цикл по-прежнему увидит уведомление.
+        assert SqliteDialogStore(app.state.conn).peek_notifications(SESSION)
+
+
+async def test_session_state_rejects_rop_and_missing(tmp_path: Path) -> None:
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        rop = await client.get(f"/api/sessions/{ROP_SESSION}/state")
+        assert rop.status_code == 409
+        missing = await client.get("/api/sessions/нет-такой/state")
+        assert missing.status_code == 404
+
+
+async def test_session_state_change_requests_are_whitelisted(
+    tmp_path: Path,
+) -> None:
+    """Клиент видит заявку в урезанном виде: без решений и денежных id."""
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        _seed_session_state(app)
+        SqliteChangeRequestAdapter(app.state.conn).create(
+            ChangeRequest(
+                request_id="req-ui-1",
+                order_id="ord-ui-1",
+                session_id=SESSION,
+                kind="modify",
+                status="pending_approval",
+                reason="клиент просит меньше",
+                old_total_rub=1200.0,
+                new_total_rub=900.0,
+                delta_rub=-300.0,
+                resolution_type="refund",
+                yookassa_refund_id="refund-internal",
+                extra_payment_id="extra-internal",
+                extra_confirmation_url="https://demo.example/pay/extra",
+                extra_payment_status="pending",
+                decided_by="внутренний менеджер",
+                manager_note="внутренняя заметка",
+                last_error="внутренняя ошибка",
+                created_at="2026-11-20T00:00:00+00:00",
+                updated_at="2026-11-20T00:00:00+00:00",
+            )
+        )
+
+        response = await client.get(f"/api/sessions/{SESSION}/state")
+        assert response.status_code == 200
+        requests = response.json()["change_requests"]
+        assert requests == [
+            {
+                "request_id": "req-ui-1",
+                "order_id": "ord-ui-1",
+                "kind": "modify",
+                "status": "pending_approval",
+                "delta_rub": -300.0,
+                "new_total_rub": 900.0,
+                "created_at": "2026-11-20T00:00:00+00:00",
+                "extra_confirmation_url": "https://demo.example/pay/extra",
+                "extra_payment_status": "pending",
+            }
+        ]
+        # Внутренние поля наружу не уходят.
+        leaked = {
+            "session_id",
+            "reason",
+            "old_items",
+            "proposed_items",
+            "old_total_rub",
+            "resolution_type",
+            "yookassa_refund_id",
+            "extra_payment_id",
+            "decided_by",
+            "manager_note",
+            "last_error",
+            "updated_at",
+        }
+        assert leaked.isdisjoint(requests[0])
+
+
+async def test_session_state_change_requests_are_session_scoped(
+    tmp_path: Path,
+) -> None:
+    """`/state` отдаёт заявки только своей сессии; SQL-фильтр не тянет чужие."""
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        _seed_session_state(app)
+        SqliteDialogStore(app.state.conn).ensure_session("s-other")
+        adapter = SqliteChangeRequestAdapter(app.state.conn)
+        for request_id, session_id in (
+            ("req-own", SESSION),
+            ("req-foreign", "s-other"),
+        ):
+            adapter.create(
+                ChangeRequest(
+                    request_id=request_id,
+                    order_id="ord-ui-1",
+                    session_id=session_id,
+                    kind="modify",
+                    status="pending_approval",
+                    created_at="2026-11-20T00:00:00+00:00",
+                    updated_at="2026-11-20T00:00:00+00:00",
+                )
+            )
+
+        assert [
+            item.request_id
+            for item in adapter.list_for_session(session_id=SESSION)
+        ] == ["req-own"]
+        assert len(adapter.list_for_session()) == 2
+
+        response = await client.get(f"/api/sessions/{SESSION}/state")
+        assert response.status_code == 200
+        assert [
+            item["request_id"] for item in response.json()["change_requests"]
+        ] == ["req-own"]
+
+
+# --- контакт через API ----------------------------------------------------
+
+
+async def test_patch_contact_success_and_validation(tmp_path: Path) -> None:
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        SqliteDialogStore(app.state.conn).ensure_session(SESSION)
+
+        # Имя отдельно, затем связь: незаданное поле сохраняется.
+        first = await client.patch(
+            f"/api/sessions/{SESSION}/contact", json={"client_name": "  Иван  "}
+        )
+        assert first.status_code == 200
+        assert first.json()["client_name"] == "Иван"
+        assert first.json()["client_contact"] == ""
+
+        second = await client.patch(
+            f"/api/sessions/{SESSION}/contact",
+            json={"client_contact": " +7 900 000-00-02 "},
+        )
+        assert second.json() == {
+            "session_id": SESSION,
+            "client_name": "Иван",
+            "client_contact": "+7 900 000-00-02",
+        }
+
+        # Пустая строка очищает поле.
+        cleared = await client.patch(
+            f"/api/sessions/{SESSION}/contact", json={"client_contact": ""}
+        )
+        assert cleared.json()["client_contact"] == ""
+        assert cleared.json()["client_name"] == "Иван"
+
+        # Оба поля отсутствуют — 400.
+        empty = await client.patch(f"/api/sessions/{SESSION}/contact", json={})
+        assert empty.status_code == 400
+
+        # Слишком длинное значение — 400.
+        too_long = await client.patch(
+            f"/api/sessions/{SESSION}/contact", json={"client_name": "я" * 101}
+        )
+        assert too_long.status_code == 400
+
+
+async def test_patch_contact_rop_and_missing(tmp_path: Path) -> None:
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        rop = await client.patch(
+            f"/api/sessions/{ROP_SESSION}/contact", json={"client_name": "x"}
+        )
+        assert rop.status_code == 409
+        missing = await client.patch(
+            "/api/sessions/нет-такой/contact", json={"client_name": "x"}
+        )
+        assert missing.status_code == 404
+
+
+# --- дедлайн тика ---------------------------------------------------------
+
+
+def _pending_order(conn: sqlite3.Connection) -> Order:
+    SqliteDialogStore(conn).ensure_session(SESSION)
+    order = Order(
+        order_id="ord-slow-1",
+        session_id=SESSION,
+        status="pending_payment",
+        total_rub=900.0,
+        yookassa_payment_id="pay-slow-1",
+        confirmation_url="https://demo.example/pay/slow",
+        payment_status="pending",
+        created_at="2026-11-20T00:00:00+00:00",
+        updated_at="2026-11-20T00:00:00+00:00",
+    )
+    SqliteOrderAdapter(conn).create_order(order)
+    return order
+
+
+async def test_tick_deadline_stops_slow_poll(
+    tmp_path: Path, catalog: Catalog
+) -> None:
+    """Лежащий транспорт не вешает тик: дедлайн пишет ошибку, тик завершается.
+
+    Это unit-тест с transport-заглушкой httpx (медленный обработчик), а не
+    мок платёжного пути: статус платежа по-прежнему берётся только из ответа.
+    """
+    conn = connect(tmp_path / "data" / "app.db")
+    try:
+        init_schema(conn)
+        reset_and_seed(conn, catalog, load_kb_articles(CONFIG_DIR / "kb.json"))
+        _pending_order(conn)
+
+        async def slow_handler(request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(5.0)
+            raise AssertionError("медленный транспорт не должен отвечать")
+
+        settings = _settings(tmp_path)
+        mcp = YooKassaMcpClient(
+            settings, conn, transport=httpx.MockTransport(slow_handler)
+        )
+        carts = CartService(conn, catalog, mcp=mcp)
+        hitl = HitlService(conn, catalog, carts, mcp, None)
+        worker = AutonomyWorker(
+            conn,
+            carts,
+            mcp,
+            None,
+            SqliteReminderAdapter(conn),
+            SqliteDigestAdapter(conn),
+            hitl,
+            reminder_after_minutes=30.0,
+            poll_interval_s=0.01,
+            tick_timeout_s=0.05,
+        )
+        try:
+            report = await worker.run_tick(force_reminders=True)
+        finally:
+            await mcp.aclose()
+
+        assert report["timed_out"] is True
+        # Заказ, до которого не дошёл поллинг, не считается обработанным.
+        assert report["polled"] == 0
+        assert {"order_id": None, "error": "тик превысил дедлайн 0.05 с"} in report[
+            "poll_errors"
+        ]
+        # Дедлайн не отменяет напоминания и сводку.
+        assert report["reminders_sent"] == ["ord-slow-1"]
+        assert report["digest_id"] is not None
+        # Заказ не получил фальшивый статус оплаты.
+        order = SqliteOrderAdapter(conn).get_order("ord-slow-1")
+        assert order is not None
+        assert order.status == "pending_payment"
+    finally:
+        conn.close()
+
+
+# --- контакт в аналитике и сводке ----------------------------------------
+
+
+def test_night_seed_contact_in_unpaid_and_summary(
+    tmp_path: Path, catalog: Catalog
+) -> None:
+    conn = connect(tmp_path / "data" / "app.db")
+    try:
+        init_schema(conn)
+        build_night_seed(conn, catalog, load_kb_articles(CONFIG_DIR / "kb.json"))
+        unpaid = analytics.unpaid_orders(conn)
+        assert len(unpaid) == 1
+        assert unpaid[0]["client_name"] == "Иван"
+        assert unpaid[0]["client_contact"] == "+7 900 000-00-02"
+
+        text = summary_text({"unpaid": unpaid})
+        assert "Иван" in text
+        assert "+7 900 000-00-02" in text
+    finally:
+        conn.close()
+
+
+# --- origins и статика ----------------------------------------------------
+
+
+def test_allowed_origins_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_POLZA_API_KEY", "k")
+    monkeypatch.setenv("YOOKASSA_MCP_TOKEN", "t")
+    monkeypatch.setenv("APP_ALLOWED_ORIGINS", "http://a.test, http://b.test")
+    active = load_settings(tmp_path / "missing.env")
+    assert active.allowed_origins == ["http://a.test", "http://b.test"]
+
+    monkeypatch.delenv("APP_ALLOWED_ORIGINS")
+    default = load_settings(tmp_path / "missing.env")
+    assert "http://localhost:8080" in default.allowed_origins
+    assert "http://127.0.0.1:8080" in default.allowed_origins
+
+
+async def test_cors_uses_settings_origins(tmp_path: Path) -> None:
+    app = _app(_settings(tmp_path, allowed_origins=["http://custom.test"]))
+    async for client in _client(app):
+        response = await client.options(
+            "/api/chat",
+            headers={
+                "Origin": "http://custom.test",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert response.headers.get("access-control-allow-origin") == "http://custom.test"
+
+
+async def test_static_routes_and_demo_redirect(tmp_path: Path) -> None:
+    static_dir = tmp_path / "static"
+    demo_dir = tmp_path / "demo_site"
+    static_dir.mkdir()
+    demo_dir.mkdir()
+    (static_dir / "widget.js").write_text("// widget", encoding="utf-8")
+    (demo_dir / "index.html").write_text("<html>demo</html>", encoding="utf-8")
+
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        widget = await client.get("/widget.js")
+        assert widget.status_code == 200
+        assert widget.headers["content-type"].startswith("application/javascript")
+        assert widget.headers["cache-control"] == "no-store"
+
+        # Без слеша — редирект: относительные site.css/site.js иначе резолвятся в корень.
+        demo = await client.get("/demo", follow_redirects=False)
+        assert demo.status_code == 307
+        assert demo.headers["location"] == "/demo/"
+        demo_index = await client.get("/demo/")
+        assert demo_index.status_code == 200
+        assert "demo" in demo_index.text
+
+        # Файла нет — 404, а не падение при старте.
+        assert (await client.get("/rop")).status_code == 404
+        assert (await client.get("/widget.css")).status_code == 404
+
+        root = await client.get("/", follow_redirects=False)
+        assert root.status_code == 307
+        assert root.headers["location"] == "/demo/"
+
+# --- мультитенантные роуты корзины и резервы ------------------------------
+
+
+async def test_patch_cart_uses_session_tenant(tmp_path: Path) -> None:
+    """PATCH корзины сессии `tiles` считается по каталогу плитки (200), не lumber."""
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        dialog = SqliteDialogStore(app.state.conn)
+        dialog.ensure_session("s-tiles", tenant_id="tiles")
+
+        response = await client.patch(
+            "/api/sessions/s-tiles/cart", json={"changes": {"payment_mode": "deposit"}}
+        )
+        assert response.status_code == 200, response.text
+        saved = SqliteOrderAdapter(app.state.conn).get_cart("s-tiles")
+        assert saved is not None
+        assert saved.payment_mode == "deposit"
+
+
+async def test_delivery_zone_validated_against_session_tenant(tmp_path: Path) -> None:
+    """Зона `lenobl` есть у плитки, но не у пиломатериалов: чужая зона — 400."""
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        dialog = SqliteDialogStore(app.state.conn)
+        dialog.ensure_session("s-tiles-zone", tenant_id="tiles")
+        dialog.ensure_session("s-lumber-zone", tenant_id="lumber")
+
+        ok = await client.patch(
+            "/api/sessions/s-tiles-zone/cart",
+            json={"changes": {"delivery_mode": "delivery", "delivery_zone": "lenobl"}},
+        )
+        assert ok.status_code == 200, ok.text
+        saved = SqliteOrderAdapter(app.state.conn).get_cart("s-tiles-zone")
+        assert saved is not None
+        assert saved.delivery_zone == "lenobl"
+
+        bad = await client.patch(
+            "/api/sessions/s-lumber-zone/cart",
+            json={"changes": {"delivery_mode": "delivery", "delivery_zone": "lenobl"}},
+        )
+        assert bad.status_code == 400
+
+
+async def test_catalog_stock_pieces_subtracts_reservations(tmp_path: Path) -> None:
+    """/api/catalog отдаёт доступный остаток минус свежие активные резервы."""
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        reservations = SqliteReservationAdapter(app.state.conn)
+        reservations.reserve(
+            "o-tiles",
+            "s-tiles-stock",
+            [("TILE-600-600", 600, 5)],
+            "2999-01-01T00:00:00+00:00",
+            SqliteInventoryAdapter(app.state.conn),
+        )
+
+        response = await client.get("/api/catalog", params={"tenant": "tiles"})
+
+        assert response.status_code == 200
+        tile = next(
+            item for item in response.json()["lumber"] if item["sku"] == "TILE-600-600"
+        )
+        # Сид 30 шт, зарезервировано 5 → доступно 25.
+        assert tile["stock_pieces"] == 25
+
+
+class _SlowMs:
+    """МойСклад-заглушка: отвечает медленнее дедлайна эндпоинта."""
+
+    async def health_check(self) -> bool:
+        await asyncio.sleep(0.2)
+        return True
+
+    async def list_recent_orders(self, limit: int = 5) -> list[dict[str, Any]]:
+        return []
+
+
+async def test_moysklad_status_timeout_is_honest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Таймаут МойСклад отдаёт healthy=false с текстом ошибки и HTTP 200."""
+    monkeypatch.setattr("app.main.MOYSKLAD_STATUS_TIMEOUT_S", 0.01)
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        app.state.ms = _SlowMs()
+        response = await client.get("/api/moysklad/status")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["configured"] is True
+    assert payload["healthy"] is False
+    assert payload["error"]

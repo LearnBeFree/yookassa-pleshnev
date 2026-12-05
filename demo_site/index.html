@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Лесобаза Север — пиломатериалы из лиственницы и хвои</title>
+  <meta name="description" content="Производство и обработка пиломатериалов: сушка, строгание, покраска. Санкт-Петербург.">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Лесобаза Север — на главную">
+        <svg class="brand-logo" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+          <rect x="3" y="30" width="42" height="7" rx="2" fill="#51934C"/>
+          <rect x="7" y="21" width="34" height="7" rx="2" fill="#7CB273"/>
+          <rect x="11" y="12" width="26" height="7" rx="2" fill="#A7CE9F"/>
+          <path d="M12 16.5h24M12 25.5h30M8 34.5h32" stroke="#FFFFFF" stroke-opacity=".55" stroke-width="1" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name" id="site-brand-name">Лесобаза Север</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Основная навигация">
+        <a href="#catalog">Каталог</a>
+        <a href="#services">Услуги</a>
+        <a href="#about">О нас</a>
+        <a href="#delivery">Доставка и оплата</a>
+      </nav>
+
+      <div class="site-tenant-switch" id="site-tenant-switch" role="group" aria-label="Выбор магазина"></div>
+
+      <div class="header-actions">
+        <a class="header-phone" href="tel:+78120000000">+7 (812) 000-00-00</a>
+        <button type="button" class="btn btn-primary" data-widget-open>Рассчитать заказ</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+
+    <!-- ============ Hero ============ -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1 id="site-headline">Производство пиломатериалов из&nbsp;лиственницы и&nbsp;хвои</h1>
+          <p class="hero-sub" id="site-tagline">Сушка, строгание, покраска — свой цикл обработки. Санкт-Петербург</p>
+
+          <div class="badge-night">
+            <span class="badge-dot" aria-hidden="true"></span>
+            <p><strong>23:40</strong> — отдел продаж не работает. Отвечает ИИ-консультант: посчитает, оформит заказ и&nbsp;примет оплату</p>
+          </div>
+
+          <div class="hero-actions">
+            <button type="button" class="btn btn-primary btn-lg" data-widget-open>Открыть консультанта</button>
+            <a class="btn btn-ghost btn-lg" href="#catalog">Скачать прайс</a>
+          </div>
+        </div>
+
+        <div class="hero-art" aria-hidden="true">
+          <svg viewBox="0 0 420 340" role="presentation" focusable="false">
+            <defs>
+              <linearGradient id="wood-a" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#A7CE9F"/>
+                <stop offset="1" stop-color="#51934C"/>
+              </linearGradient>
+              <linearGradient id="wood-b" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#EAF3E7"/>
+                <stop offset="1" stop-color="#C9E0C2"/>
+              </linearGradient>
+            </defs>
+            <rect x="60" y="40" width="320" height="260" rx="28" fill="#F1F7F0"/>
+            <g stroke="#51934C" stroke-opacity=".18" stroke-width="1.4">
+              <path d="M20 120h380M20 170h380M20 220h380M20 270h380"/>
+            </g>
+            <!-- stack of boards -->
+            <g transform="rotate(-6 230 190)">
+              <rect x="80" y="210" width="300" height="26" rx="8" fill="url(#wood-a)"/>
+              <rect x="95" y="178" width="270" height="26" rx="8" fill="url(#wood-b)"/>
+              <rect x="110" y="146" width="240" height="26" rx="8" fill="url(#wood-a)"/>
+              <rect x="125" y="114" width="210" height="26" rx="8" fill="url(#wood-b)"/>
+              <g stroke="#51934C" stroke-opacity=".45" stroke-width="1.2" stroke-linecap="round">
+                <path d="M92 223h272M107 191h242M122 159h212M137 127h182"/>
+              </g>
+            </g>
+            <circle cx="330" cy="88" r="26" fill="#51934C" fill-opacity=".12"/>
+            <path d="M318 88l9 9 16-18" stroke="#51934C" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Catalog ============ -->
+    <section id="catalog" class="section section-tint">
+      <div class="container">
+        <div class="section-head">
+          <h2>Каталог</h2>
+          <p id="catalog-note">Товары, услуги обработки и расходники. Цены — от базовой ставки за единицу.</p>
+        </div>
+
+        <div id="catalog-status" class="catalog-status" role="status" aria-live="polite"></div>
+
+        <div id="catalog-grid" class="catalog-grid" aria-busy="true">
+          <!-- skeleton cards injected by site.js -->
+        </div>
+
+        <noscript>
+          <p class="catalog-note">Для отображения каталога включите JavaScript.</p>
+        </noscript>
+      </div>
+    </section>
+
+    <!-- ============ Services ============ -->
+    <section id="services" class="section" data-domain-section="lumber">
+      <div class="container">
+        <div class="section-head">
+          <h2>Услуги обработки</h2>
+          <p>Каждая операция выполняется в своём цехе. Цена считается от фактического числа досок.</p>
+        </div>
+
+        <div class="tiles">
+          <article class="tile">
+            <div class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48"><rect x="10" y="8" width="10" height="30" rx="4" fill="#51934C"/><rect x="24" y="18" width="7" height="22" rx="3" fill="#7CB273"/><path d="M12 6h6v6h-6z" fill="#C9E0C2"/></svg>
+            </div>
+            <h3>Покраска</h3>
+            <p>Кроющий состав в два слоя: держит цвет и защищает поверхность от влаги.</p>
+          </article>
+
+          <article class="tile">
+            <div class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48"><rect x="9" y="10" width="30" height="26" rx="5" fill="#F1F7F0"/><path d="M9 18h30" stroke="#51934C" stroke-width="2"/><path d="M16 27h16M16 32h10" stroke="#51934C" stroke-opacity=".6" stroke-width="2" stroke-linecap="round"/></svg>
+            </div>
+            <h3>Антисептирование</h3>
+            <p>Глубокая пропитка от грибка и насекомых для конструкций на открытом воздухе.</p>
+          </article>
+
+          <article class="tile">
+            <div class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48"><rect x="8" y="14" width="32" height="20" rx="4" fill="#C9E0C2"/><path d="M13 19h22M13 24h22M13 29h16" stroke="#51934C" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </div>
+            <h3>Брашировка</h3>
+            <p>Снимаем мягкие волокна щёткой — рельеф и матовый вид под старину.</p>
+          </article>
+
+          <article class="tile">
+            <div class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48"><rect x="10" y="12" width="28" height="24" rx="5" fill="#7CB273"/><path d="M18 38c0-5 4-6 6-10s6-4 6-9" stroke="#0B0B0B" stroke-opacity=".35" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+            </div>
+            <h3>Термообработка</h3>
+            <p>Нагрев до 190 °C делает дерево плотнее и устойчивее к перепадам.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ About ============ -->
+    <section id="about" class="section section-tint" data-domain-section="lumber">
+      <div class="container">
+        <div class="section-head">
+          <h2>Почему нас выбирают</h2>
+          <p>Полный цикл на одной площадке — от сырья до отгрузки.</p>
+        </div>
+
+        <div class="tiles tiles-about">
+          <article class="tile">
+            <div class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48"><path d="M24 8v32" stroke="#51934C" stroke-width="3" stroke-linecap="round"/><path d="M18 30l6-6 6 6M18 22l6-6 6 6" stroke="#7CB273" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+            <h3>Сырьё с северных складов</h3>
+            <p>Лиственница и хвоя с проверенных лесосек: ровный сорт, без гнили и синевы.</p>
+          </article>
+
+          <article class="tile">
+            <div class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48"><rect x="9" y="12" width="30" height="26" rx="5" fill="#F1F7F0"/><circle cx="24" cy="25" r="8" fill="#51934C" fill-opacity=".2"/><path d="M16 21c3 2 13 2 16 0" stroke="#51934C" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+            </div>
+            <h3>Собственная камерная сушка</h3>
+            <p>Доводим влажность до 8–12 % — доска не ведёт после монтажа.</p>
+          </article>
+
+          <article class="tile">
+            <div class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48"><rect x="10" y="16" width="14" height="18" rx="3" fill="#51934C"/><rect x="27" y="12" width="12" height="22" rx="3" fill="#7CB273"/><path d="M18 10h6v6h-6z" fill="#C9E0C2"/></svg>
+            </div>
+            <h3>Покрасочный цех</h3>
+            <p>Нанесение в камере без пыли: ровный слой и одинаковый цвет по всей партии.</p>
+          </article>
+
+          <article class="tile">
+            <div class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48"><path d="M6 30h20l4-6h6" stroke="#51934C" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="14" cy="34" r="4" fill="#51934C"/><circle cx="34" cy="34" r="4" fill="#51934C"/><rect x="8" y="20" width="12" height="10" rx="2" fill="#C9E0C2"/></svg>
+            </div>
+            <h3>Доставка по области</h3>
+            <p>Свой транспорт: привезём пиломатериал на объект или выдадим самовывозом.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Scenario ============ -->
+    <section id="scenario" class="section section-tint">
+      <div class="container">
+        <div class="section-head">
+          <h2>Сценарий демо</h2>
+          <p>Нажмите подсказку — консультант посчитает заказ, предложит депозит и оформит оплату.</p>
+        </div>
+
+        <div class="demo-chips" id="demo-chips"></div>
+
+        <div class="scenario-terms" id="scenario-terms">
+          <div class="term-card">
+            <h3>Оплата</h3>
+            <div class="pay-modes" id="site-pay-modes"></div>
+          </div>
+          <div class="term-card">
+            <h3>Доставка</h3>
+            <ul class="zone-list" id="site-zones"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Delivery ============ -->
+    <section id="delivery" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Доставка и оплата</h2>
+          <p>Три шага от расчёта до отгрузки — всё в одном диалоге.</p>
+        </div>
+
+        <ol class="steps">
+          <li class="step">
+            <span class="step-num">1</span>
+            <h3>Консультация и расчёт</h3>
+            <p>Подбираем материал и считаем объём, обработку и доставку под ваш объект.</p>
+          </li>
+          <li class="step">
+            <span class="step-num">2</span>
+            <h3>Оплата по ссылке онлайн</h3>
+            <p>Присылаем платёжную ссылку — оплата картой без звонков и бумаг.</p>
+          </li>
+          <li class="step">
+            <span class="step-num">3</span>
+            <h3>Отгрузка</h3>
+            <p>Готовим заказ и отгружаем со склада либо везём на объект.</p>
+          </li>
+        </ol>
+
+        <p class="delivery-note">Изменить оплаченный заказ можно в чате — подтвердит менеджер.</p>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="brand-name" id="site-brand-footer">Лесобаза Север</span>
+        <p>Демонстрационный сайт: все данные вымышлены</p>
+      </div>
+      <div class="footer-meta">
+        <a href="tel:+78120000000">+7 (812) 000-00-00</a>
+        <span>© <span id="footer-year">2026</span></span>
+      </div>
+    </div>
+  </footer>
+
+  <div class="details-wrap container">
+    <details>
+      <summary>Как встроен консультант</summary>
+      <p>Одна строка подключения — и кнопки на странице вызывают консультанта. Адрес сервера подставляется автоматически; переопределить его можно параметром <code>?api=https://…</code> (допускаются только <code>http</code> и <code>https</code>).</p>
+      <pre><code>&lt;script src="/widget.js" defer&gt;&lt;/script&gt;</code></pre>
+    </details>
+  </div>
+
+  <!-- Адрес сервера консультанта: если страницу отдаёт само приложение
+       (путь начинается с /demo) — всегда свой origin. На отдельном хосте —
+       параметр ?api= (только http/https) или локальный запуск по умолчанию. -->
+  <script>
+    (function () {
+      var DEFAULT_API = "";
+      var base = DEFAULT_API;
+      var path = location.pathname;
+      if (path === "/demo" || path === "/demo/" || path.lastIndexOf("/demo/", 0) === 0) {
+        base = location.origin;
+      } else {
+        var explicit = new URLSearchParams(location.search).get("api");
+        if (explicit) {
+          try {
+            var parsed = new URL(explicit);
+            if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+              base = parsed.origin + parsed.pathname.replace(/\/+$/, "");
+            }
+          } catch (error) {
+            /* некорректный ?api= игнорируем и оставляем адрес по умолчанию */
+          }
+        }
+      }
+      var s = document.createElement("script");
+      s.src = base.replace(/\/+$/, "") + "/widget.js";
+      s.dataset.apiBase = base;
+      s.defer = true;
+      document.body.appendChild(s);
+    })();
+  </script>
+  <script src="site.js" defer></script>
+</body>
+</html>

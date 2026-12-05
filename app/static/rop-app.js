@@ -1,0 +1,2012 @@
+"use strict";
+
+/* Дашборд руководителя продаж: вход по ключу, KPI, заявки HITL,
+   неоплаченные заказы, диалоги, чат РОПа и логи внешних вызовов. */
+
+const KEY_STORE = "rop.adminKey";
+const OPERATOR_STORE = "rop.operatorSecret";
+const ROP_PREFIX = "rop-";
+const AUTO_REFRESH_MS = 10000;
+const CHAT_TIMEOUT_MS = 100000;
+
+const STATUS_LABELS = {
+  pending_approval: "ожидает решения",
+  failed: "с ошибкой",
+  executed: "исполнена",
+  rejected: "отклонена",
+  paid: "оплачен",
+  pending_payment: "ждёт оплаты",
+  cancelled: "отменён",
+};
+
+const RESOLUTION_LABELS = {
+  refund: "возврат",
+  extra_payment: "доплата",
+  no_payment: "без оплаты",
+};
+
+const ROLE_LABELS = { user: "Клиент", assistant: "Агент", tool: "Инструмент" };
+
+const REFUND_STATUS_LABELS = {
+  succeeded: "исполнен",
+  pending: "в обработке",
+  canceled: "отменён",
+};
+
+const state = {
+  loggedIn: false,
+  dashboard: null,
+  sessions: [],
+  selectedSession: null,
+  requestStatus: "pending_approval",
+  logs: [],
+  logService: "",
+  logStatus: "",
+  activeTab: "requests",
+  autoTimer: null,
+  ropSessionId: null,
+  chatBusy: false,
+  loading: false,
+  demoMode: false,
+  msStatus: null,
+  msError: null,
+  requestsSignature: null,
+  pendingRefresh: false,
+  sessionDetailSignature: null,
+};
+
+const els = {};
+
+const moneyFmt = new Intl.NumberFormat("ru-RU", {
+  style: "currency",
+  currency: "RUB",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const numFmt = new Intl.NumberFormat("ru-RU");
+
+/* ---------- helpers ---------- */
+
+function $(selector, root) {
+  return (root || document).querySelector(selector);
+}
+
+function el(tag, opts, children) {
+  const node = document.createElement(tag);
+  const options = opts || {};
+  if (options.className) node.className = options.className;
+  if (options.text !== undefined && options.text !== null) {
+    node.textContent = String(options.text);
+  }
+  if (options.attrs) {
+    Object.entries(options.attrs).forEach(([key, value]) => {
+      if (value === undefined || value === null || value === false) return;
+      if (key === "value") node.value = value;
+      else if (key === "checked") node.checked = Boolean(value);
+      else node.setAttribute(key, String(value));
+    });
+  }
+  if (options.on) {
+    Object.entries(options.on).forEach(([event, handler]) => {
+      node.addEventListener(event, handler);
+    });
+  }
+  const list = Array.isArray(children) ? children : children === undefined ? [] : [children];
+  list.forEach((child) => {
+    if (child === null || child === undefined || child === false) return;
+    if (typeof child === "string" || typeof child === "number") {
+      node.appendChild(document.createTextNode(String(child)));
+    } else {
+      node.appendChild(child);
+    }
+  });
+  return node;
+}
+
+function money(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? moneyFmt.format(number) : "—";
+}
+
+function num(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? numFmt.format(number) : "—";
+}
+
+function pct(ratio) {
+  const number = Number(ratio);
+  if (!Number.isFinite(number)) return "—";
+  const rounded = Math.round(number * 1000) / 10;
+  return `${String(rounded).replace(".", ",")}%`;
+}
+
+function shortId(value) {
+  const text = value === undefined || value === null ? "" : String(value);
+  return text ? text.slice(0, 8) : "—";
+}
+
+function dash(value) {
+  if (value === undefined || value === null) return "—";
+  const text = String(value);
+  return text.trim() ? text : "—";
+}
+
+function statusLabel(status) {
+  return STATUS_LABELS[status] || (status ? String(status) : "—");
+}
+
+function fmtDateTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function fmtDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function fmtTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+/* Время в московской зоне: резервы и обещания поставки привязаны к МСК. */
+function fmtMoscow(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  try {
+    return date.toLocaleTimeString("ru-RU", {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Europe/Moscow",
+    });
+  } catch (error) {
+    return fmtTime(value);
+  }
+}
+
+function fmtAge(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  let minutes = Math.max(0, Math.round((Date.now() - date.getTime()) / 60000));
+  const days = Math.floor(minutes / 1440);
+  minutes -= days * 1440;
+  const hours = Math.floor(minutes / 60);
+  minutes -= hours * 60;
+  if (days > 0) return `${days} д ${hours} ч`;
+  if (hours > 0) return `${hours} ч ${minutes} мин`;
+  return `${minutes} мин`;
+}
+
+function isHttpUrl(value) {
+  if (typeof value !== "string") return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch (error) {
+    return false;
+  }
+}
+
+function linkNode(title, url) {
+  return el("a", {
+    text: title,
+    attrs: { href: url, target: "_blank", rel: "noopener noreferrer" },
+  });
+}
+
+function safeJson(value, limit) {
+  if (value === undefined || value === null) return "—";
+  let text;
+  try {
+    text = JSON.stringify(value);
+  } catch (error) {
+    text = String(value);
+  }
+  if (typeof text !== "string") text = String(text);
+  return limit && text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+/* ---------- toasts & banner ---------- */
+
+function toast(message, kind, detail) {
+  if (!els.toasts) return;
+  const node = el("div", { className: `toast toast-${kind || "info"}`, text: message });
+  if (detail) node.appendChild(el("div", { className: "toast-detail", text: String(detail) }));
+  els.toasts.appendChild(node);
+  setTimeout(() => {
+    node.classList.add("toast-out");
+    setTimeout(() => node.remove(), 300);
+  }, 5200);
+}
+
+function showBanner(text) {
+  if (!els.banner) return;
+  els.banner.textContent = text;
+  els.banner.classList.remove("hidden");
+}
+
+function hideBanner() {
+  if (!els.banner) return;
+  els.banner.classList.add("hidden");
+  els.banner.textContent = "";
+}
+
+/* ---------- API ---------- */
+
+class ApiError extends Error {
+  constructor(status, detail) {
+    super(detail || `Ошибка ${status}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function parseDetail(response) {
+  try {
+    const contentType = response.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const data = await response.json();
+      if (data && typeof data.detail === "string") return data.detail;
+      if (data && data.detail !== undefined) return safeJson(data.detail, 300);
+      return safeJson(data, 300);
+    }
+    const text = await response.text();
+    return text.slice(0, 300) || `HTTP ${response.status}`;
+  } catch (error) {
+    return `HTTP ${response.status}`;
+  }
+}
+
+async function api(path, opts) {
+  const options = opts || {};
+  const headers = {};
+  const key = sessionStorage.getItem(KEY_STORE);
+  if (key) headers["X-Admin-Key"] = key;
+  // Необязательный секрет оператора: нужен для сброса/ночного сида, когда
+  // на сервере задан APP_OPERATOR_SECRET. Хранится вместе с ключом.
+  const operatorSecret = sessionStorage.getItem(OPERATOR_STORE);
+  if (operatorSecret) headers["X-Operator-Secret"] = operatorSecret;
+  let body;
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
+  const init = { method: options.method || "GET", headers: headers };
+  if (body !== undefined) init.body = body;
+  if (options.signal) init.signal = options.signal;
+
+  let response;
+  try {
+    response = await fetch(path, init);
+  } catch (error) {
+    if (error && error.name === "AbortError") throw error;
+    throw new ApiError(0, "нет связи с сервером");
+  }
+
+  if (response.status === 401) {
+    if (!options.allow401 && !options.noLogout) {
+      logout("Сессия истекла — войдите заново.");
+      throw new ApiError(401, "неверный ключ менеджера");
+    }
+    // Без логаута (демо-дашборд, сид/сброс) показываем реальный текст сервера:
+    // 401 здесь часто про секрет оператора, а не про ключ менеджера.
+    throw new ApiError(401, await parseDetail(response));
+  }
+  if (response.status === 503) {
+    const detail = await parseDetail(response);
+    // 503 бывает двух видов: нет ключа администратора на сервере (закрыты
+    // все управляющие эндпоинты) и недоступность внешнего сервиса в
+    // бизнес-эндпоинте (возвраты, синк платежа). Баннер — только про ключ;
+    // остальное вызывающий код показывает тостом из `detail`.
+    const adminKeyMissing = /ключ администратора/i.test(detail);
+    if (adminKeyMissing) {
+      showBanner("На сервере не задан MANAGER_API_KEY — управляющие эндпоинты закрыты.");
+    }
+    const error = new ApiError(503, detail);
+    error.adminKeyMissing = adminKeyMissing;
+    throw error;
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, await parseDetail(response));
+  }
+  if (response.status === 204) return null;
+  const contentType = response.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) return response.json();
+  return response.text();
+}
+
+/* ---------- auth ---------- */
+
+function handleLoadError(error, silent, message) {
+  if (!error || error.status === 401) return;
+  // Нет ключа на сервере — баннер уже показан в `api`.
+  if (error.status === 503 && error.adminKeyMissing) return;
+  if (silent) return;
+  toast(message, "error", error.detail || error.message);
+}
+
+async function attemptLogin(key) {
+  let response;
+  try {
+    response = await fetch("/api/rop/dashboard", { headers: { "X-Admin-Key": key } });
+  } catch (error) {
+    return { ok: false, message: "Нет связи с сервером — проверьте, что сервер запущен." };
+  }
+  if (response.status === 200) return { ok: true };
+  if (response.status === 401) return { ok: false, message: "Неверный ключ" };
+  if (response.status === 503) {
+    return {
+      ok: false,
+      message: "На сервере не задан MANAGER_API_KEY — управляющие эндпоинты закрыты",
+    };
+  }
+  const detail = await parseDetail(response);
+  return { ok: false, message: `Не удалось войти (${response.status}): ${detail}` };
+}
+
+function showLogin(message) {
+  els.app.classList.add("hidden");
+  els.loginScreen.classList.remove("hidden");
+  if (els.demoBadge) els.demoBadge.classList.add("hidden");
+  els.loginError.textContent = message || "";
+  els.adminKey.value = "";
+  els.adminKey.focus();
+}
+
+function enterApp() {
+  els.loginScreen.classList.add("hidden");
+  els.app.classList.remove("hidden");
+  els.loginError.textContent = "";
+  state.loggedIn = true;
+}
+
+/* Демо-режим: сервер открыл админ-роуты без ключа (APP_DEMO_OPEN_DASHBOARD=1).
+   Включаем только после успешной пробы запросом без X-Admin-Key — никаких
+   хардкод-ключей в JS и никакого обхода fail-closed при выключенном флаге. */
+function enterDemo() {
+  state.demoMode = true;
+  state.loggedIn = true;
+  els.loginScreen.classList.add("hidden");
+  els.app.classList.remove("hidden");
+  els.loginError.textContent = "";
+  if (els.demoBadge) els.demoBadge.classList.remove("hidden");
+  if (els.logoutBtn) els.logoutBtn.classList.add("hidden");
+}
+
+async function probeOpenDashboard() {
+  // Проба не должна подвешивать вход: медленный статус МойСклад не блокирует UI
+  // дольше таймаута — по истечении считаем, что демо-режим не подтверждён.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const response = await fetch("/api/moysklad/status", {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    // 200 без ключа = сервер в открытом демо-режиме; 401/503 = обычный вход.
+    // Сеть недоступна или таймаут — тоже обычный вход, повторной пробы нет.
+    return response.status === 200;
+  } catch (error) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function logout(message) {
+  sessionStorage.removeItem(KEY_STORE);
+  sessionStorage.removeItem(OPERATOR_STORE);
+  state.loggedIn = false;
+  state.dashboard = null;
+  state.sessions = [];
+  state.selectedSession = null;
+  state.logs = [];
+  state.ropSessionId = null;
+  state.requestsSignature = null;
+  state.pendingRefresh = false;
+  state.sessionDetailSignature = null;
+  stopAutoRefresh();
+  if (els.autoRefresh) els.autoRefresh.checked = false;
+  hideBanner();
+  showLogin(message);
+}
+
+/* ---------- KPI ---------- */
+
+function errorCount(byStatus) {
+  if (!byStatus || typeof byStatus !== "object") return 0;
+  return Object.entries(byStatus).reduce((total, [status, count]) => {
+    return status === "ok" ? total : total + (Number(count) || 0);
+  }, 0);
+}
+
+function renderKpis(dashboard) {
+  const data = dashboard || {};
+  const funnel = data.funnel || {};
+  const stats = data.call_stats || {};
+  const byChannel = funnel.by_channel || {};
+  const conversion = funnel.conversion || {};
+  const errors = errorCount(stats.by_status);
+  const fallbacks = Number(stats.fallback_used) || 0;
+
+  const cards = [
+    { label: "Диалоги", value: num(funnel.dialogs), sub: `виджет: ${num(byChannel.widget)}` },
+    { label: "С корзиной", value: num(funnel.with_cart), sub: `конверсия ${pct(conversion.dialog_to_cart)}` },
+    { label: "Заказы", value: num(funnel.orders), sub: `конверсия ${pct(conversion.dialog_to_order)}` },
+    { label: "Оплачено", value: `${num(funnel.paid_orders)} шт`, sub: money(funnel.paid_total_rub) },
+    { label: "Ждут оплаты", value: num(funnel.pending_orders), sub: "в ожидании оплаты" },
+    {
+      label: "Депозиты",
+      value: money(funnel.deposits_received_rub),
+      sub: "получено за 24 ч",
+    },
+    {
+      label: "Остаток к оплате",
+      value: money(funnel.remaining_due_rub),
+      sub: "по оплаченным за 24 ч",
+    },
+    {
+      label: "Активные резервы",
+      value:
+        state.msStatus && state.msStatus.active_reservations !== undefined
+          ? num(state.msStatus.active_reservations)
+          : "—",
+      sub:
+        state.msStatus && state.msStatus.active_reservations !== undefined
+          ? "позиций на складе"
+          : "нет данных",
+    },
+    {
+      label: "Ошибки внешних вызовов",
+      value: num(errors),
+      sub: errors > 0 ? "есть свежие ошибки" : "ошибок нет",
+      tone: errors > 0 ? "warn" : "ok",
+    },
+    {
+      label: "Fallback",
+      value: num(fallbacks),
+      sub: fallbacks > 0 ? "резервные вызовы" : "не использовался",
+      tone: fallbacks > 0 ? "warn" : "ok",
+    },
+  ];
+
+  els.kpi.replaceChildren(
+    ...cards.map((card) =>
+      el("div", { className: `kpi ${card.tone || ""}` }, [
+        el("div", { className: "kpi-label", text: card.label }),
+        el("div", { className: "kpi-value", text: card.value }),
+        el("div", { className: "kpi-sub", text: card.sub }),
+      ])
+    )
+  );
+}
+
+function renderFunnel(funnel) {
+  const data = funnel || {};
+  const conversion = data.conversion || {};
+  const steps = [
+    { label: "Диалоги", value: Number(data.dialogs) || 0, conv: null },
+    { label: "Корзина", value: Number(data.with_cart) || 0, conv: conversion.dialog_to_cart },
+    { label: "Заказы", value: Number(data.orders) || 0, conv: conversion.dialog_to_order },
+    { label: "Оплачено", value: Number(data.paid_orders) || 0, conv: conversion.order_to_paid },
+  ];
+  const base = Math.max(...steps.map((step) => step.value), 1);
+
+  const nodes = [];
+  steps.forEach((step, index) => {
+    if (index > 0) {
+      nodes.push(
+        el("div", { className: "funnel-link" }, [
+          el("span", { text: "→" }),
+          el("span", { className: "funnel-conv", text: pct(step.conv) }),
+        ])
+      );
+    }
+    const width = Math.max(step.value > 0 ? 6 : 0, Math.round((step.value / base) * 100));
+    nodes.push(
+      el("div", { className: "funnel-step" }, [
+        el("div", { className: "funnel-step-label", text: step.label }),
+        el("div", { className: "funnel-step-value", text: num(step.value) }),
+        el("div", { className: "funnel-track" }, [
+          el("div", { className: "funnel-fill", attrs: { style: `width:${width}%` } }),
+        ]),
+      ])
+    );
+  });
+  els.funnel.replaceChildren(...nodes);
+}
+
+function renderDigest(digest) {
+  const data = digest || {};
+  if (data.summary_text) {
+    els.digestText.textContent = String(data.summary_text);
+  } else {
+    els.digestText.textContent = "Сводки пока нет.";
+  }
+  els.digestTs.textContent = data.ts ? fmtDateTime(data.ts) : "";
+}
+
+/* ---------- МойСклад и быстрые действия РОПа ---------- */
+
+function metricNode(label, value) {
+  return el("div", { className: "quick-metric" }, [
+    el("div", { className: "quick-metric-label", text: label }),
+    el("div", { className: "quick-metric-value", text: value }),
+  ]);
+}
+
+/* Единое представление статуса МойСклад — и для карточки, и для ответа агента. */
+function buildMoyskladView(data) {
+  const source = data || {};
+  const nodes = [];
+  let statusText = "Состояние неизвестно";
+  let statusClass = "";
+  if (!source.configured) {
+    statusText = "МойСклад не подключён";
+  } else if (source.healthy === true) {
+    statusText = "Подключён";
+    statusClass = "status-paid";
+  } else if (source.healthy === false) {
+    statusText = "Недоступен";
+    statusClass = "status-failed";
+  }
+  nodes.push(
+    el("div", { className: "ms-status-line" }, [
+      el("span", { className: `status-pill ${statusClass}`.trim(), text: statusText }),
+      el("span", {
+        className: "muted small",
+        text: source.configured ? "интеграция настроена" : "нет MS_API_KEY",
+      }),
+    ])
+  );
+  if (source.message && source.message !== statusText) {
+    nodes.push(el("p", { className: "muted small", text: String(source.message) }));
+  }
+
+  const orders = source.orders || {};
+  nodes.push(
+    el("div", { className: "quick-totals" }, [
+      metricNode("Синхронизировано", num(orders.synced || 0)),
+      metricNode("С ошибкой", num(orders.failed || 0)),
+      metricNode("Не настроено", num(orders.not_configured || 0)),
+      metricNode("Активные резервы", num(source.active_reservations || 0)),
+    ])
+  );
+
+  const recent = Array.isArray(source.recent_orders) ? source.recent_orders.slice(0, 5) : [];
+  if (recent.length) {
+    const table = el("table", { className: "table" });
+    buildTable(
+      table,
+      ["Заказ МойСклад", "Сумма", "Дата"],
+      recent.map((row) => [
+        el("span", { className: "mono", text: dash(row.name || row.id) }),
+        money(row.sum),
+        fmtDateTime(row.moment),
+      ])
+    );
+    nodes.push(el("div", { className: "table-wrap" }, [table]));
+  } else if (source.configured) {
+    nodes.push(el("p", { className: "muted small", text: "Свежих заказов нет." }));
+  }
+  return nodes;
+}
+
+function renderMoysklad() {
+  if (!els.msBody) return;
+  if (state.msError) {
+    els.msBody.replaceChildren(
+      el("p", { className: "muted", text: `МойСклад недоступен: ${state.msError}` })
+    );
+  } else if (!state.msStatus) {
+    els.msBody.replaceChildren(el("p", { className: "muted", text: "Загрузка…" }));
+  } else {
+    els.msBody.replaceChildren(...buildMoyskladView(state.msStatus));
+  }
+  if (els.msTs) {
+    els.msTs.textContent = state.msStatus ? `обновлено ${fmtTime(new Date().toISOString())}` : "";
+  }
+}
+
+async function loadMoyskladStatus(silent) {
+  // Статус МойСклад — внешний сервис: ограничиваем ожидание, чтобы его
+  // медленность не задерживала отрисовку остального дашборда.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const data = await api("/api/moysklad/status", { signal: controller.signal });
+    state.msStatus = data;
+    state.msError = null;
+    renderMoysklad();
+    if (state.dashboard) renderKpis(state.dashboard);
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      state.msError = "сервис не ответил вовремя";
+    } else {
+      state.msError = error.detail || error.message || "не удалось получить статус";
+    }
+    renderMoysklad();
+    handleLoadError(error, silent, "МойСклад недоступен");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const QUICK_PROMPTS = {
+  reconcile: "Сверь оплаты с ЮKassa за последние 24 часа.",
+  ms: "Покажи статус МойСклад.",
+};
+const QUICK_TOOLS = { reconcile: "reconcile_night_finance", ms: "get_moysklad_status" };
+
+function renderQuickFallback(response) {
+  const nodes = [];
+  if (response.degraded) {
+    nodes.push(
+      el("div", {
+        className: "quick-banner warn",
+        text: "Агент ответил деградированно: часть данных могла не загрузиться.",
+      })
+    );
+  }
+  nodes.push(
+    el("div", {
+      className: "quick-summary",
+      text: String(response.content || "Агент не вернул структурированных данных."),
+    })
+  );
+  els.quickResult.replaceChildren(...nodes);
+}
+
+function renderReconcileResult(result, response) {
+  const nodes = [];
+  const recon = result.reconciliation || {};
+  const totals = recon.totals || {};
+  const paymentsError = result.payments_error;
+  if (paymentsError || recon.payments_available === false) {
+    nodes.push(
+      el("div", {
+        className: "quick-banner warn",
+        text: `Сверка недоступна: ${paymentsError || "платёжный сервис не отдал список платежей"}`,
+      })
+    );
+  } else {
+    const matched = Array.isArray(recon.matched) ? recon.matched.length : 0;
+    const withoutPayment = Array.isArray(recon.local_without_payment)
+      ? recon.local_without_payment.length
+      : 0;
+    const unlinked = Array.isArray(recon.unlinked_payments)
+      ? recon.unlinked_payments.length
+      : 0;
+    const missingInList = Array.isArray(recon.payment_missing_in_list)
+      ? recon.payment_missing_in_list.length
+      : 0;
+    if (missingInList > 0) {
+      // Локальные платежи не нашлись в списке MCP — это не «сверено»:
+      // честно предупреждаем, а не красим баннер в зелёный.
+      nodes.push(
+        el("div", {
+          className: "quick-banner warn",
+          text: `${num(missingInList)} платежей не найдено в списке MCP`,
+        })
+      );
+    } else {
+      nodes.push(
+        el("div", {
+          className: "quick-banner ok",
+          text: `Платежи сверены: совпало ${num(matched)}, без платежа ${num(
+            withoutPayment
+          )}, платежей без заказа ${num(unlinked)}.`,
+        })
+      );
+    }
+    const reserves = totals.active_reservations || {};
+    nodes.push(
+      el("div", { className: "quick-totals" }, [
+        metricNode("Депозиты получено", money(totals.deposits_received_rub)),
+        metricNode("Остаток к оплате", money(totals.remaining_due_rub)),
+        metricNode(
+          "Активные резервы",
+          `${num(reserves.count || 0)} · ${num(reserves.pieces || 0)} шт`
+        ),
+      ])
+    );
+  }
+  if (result.summary) {
+    nodes.push(el("div", { className: "quick-summary", text: String(result.summary) }));
+  }
+  if (!paymentsError && response && response.content) {
+    nodes.push(el("div", { className: "quick-summary muted", text: String(response.content) }));
+  }
+  els.quickResult.replaceChildren(...nodes);
+}
+
+function renderMoyskladQuickResult(result, response) {
+  const nodes = buildMoyskladView(result);
+  if (response && response.content) {
+    nodes.push(el("div", { className: "quick-summary muted", text: String(response.content) }));
+  }
+  els.quickResult.replaceChildren(...nodes);
+}
+
+async function runQuickCommand(kind) {
+  if (state.chatBusy) {
+    toast("Агент ещё обрабатывает предыдущий запрос", "info");
+    return;
+  }
+  const button = kind === "reconcile" ? els.quickReconcile : els.quickMsStatus;
+  if (button) button.disabled = true;
+  els.quickResult.replaceChildren(
+    el("p", { className: "muted small", text: "Запрашиваю у РОП-агента…" })
+  );
+  try {
+    const response = await sendChat(QUICK_PROMPTS[kind]);
+    if (!response) {
+      if (!state.chatBusy) {
+        els.quickResult.replaceChildren(
+          el("p", { className: "muted small", text: "Агент не ответил — попробуйте ещё раз." })
+        );
+      }
+      return;
+    }
+    const trace = Array.isArray(response.tool_trace) ? response.tool_trace : [];
+    const entry = trace.find((item) => item && item.tool === QUICK_TOOLS[kind]);
+    if (!entry || !entry.result || entry.result.error) {
+      renderQuickFallback(response);
+      return;
+    }
+    if (kind === "reconcile") renderReconcileResult(entry.result, response);
+    else renderMoyskladQuickResult(entry.result, response);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+/* ---------- dashboard load ---------- */
+
+async function loadDashboard(silent) {
+  let dashboard;
+  try {
+    dashboard = await api("/api/rop/dashboard");
+  } catch (error) {
+    handleLoadError(error, silent, "Не удалось загрузить дашборд");
+    return;
+  }
+  state.dashboard = dashboard;
+  hideBanner();
+  renderKpis(dashboard);
+  renderFunnel(dashboard.funnel);
+  renderDigest(dashboard.latest_digest);
+  renderUnpaid(dashboard);
+  updateRequestBadge(dashboard.pending_hitl);
+  if (state.activeTab === "logs") renderStatusCounters();
+}
+
+function updateRequestBadge(pending) {
+  const count = Array.isArray(pending) ? pending.length : 0;
+  if (!els.tabRequestsBadge) return;
+  if (count > 0) {
+    els.tabRequestsBadge.textContent = `⚠${count}`;
+    els.tabRequestsBadge.classList.remove("hidden");
+  } else {
+    els.tabRequestsBadge.textContent = "";
+    els.tabRequestsBadge.classList.add("hidden");
+  }
+}
+
+/* ---------- tables ---------- */
+
+function buildTable(table, headers, rows) {
+  table.replaceChildren();
+  const thead = el("thead");
+  const headRow = el("tr");
+  headers.forEach((header) => headRow.appendChild(el("th", { text: header })));
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const tbody = el("tbody");
+  if (!rows.length) {
+    const emptyRow = el("tr");
+    emptyRow.appendChild(
+      el("td", { className: "empty", attrs: { colspan: String(headers.length) }, text: "Нет данных" })
+    );
+    tbody.appendChild(emptyRow);
+  } else {
+    rows.forEach((cells) => {
+      const row = el("tr");
+      cells.forEach((cell, index) => {
+        row.appendChild(el("td", { className: index === 1 ? "num" : "" }, cell));
+      });
+      tbody.appendChild(row);
+    });
+  }
+  table.appendChild(tbody);
+}
+
+function contactNode(name, contact) {
+  const parts = [];
+  if (name) parts.push(el("div", { text: String(name) }));
+  if (contact) parts.push(el("div", { className: "mono small", text: String(contact) }));
+  if (!parts.length) return el("span", { className: "muted", text: "—" });
+  return el("div", {}, parts);
+}
+
+function paymentModeNode(mode) {
+  if (mode === "deposit") return el("span", { className: "tag", text: "депозит" });
+  if (mode === "full") return el("span", { className: "tag", text: "полностью" });
+  return el("span", { className: "muted", text: "—" });
+}
+
+function msSyncNode(order) {
+  const status = (order && order.ms_sync_status) || "not_configured";
+  if (status === "synced") {
+    const name = order.ms_order_name || shortId(order.order_id);
+    return el("span", {
+      className: "status-pill status-paid",
+      text: `#${String(name).replace(/^#/, "")}`,
+    });
+  }
+  if (status === "failed") {
+    return el("span", {
+      className: "status-pill status-sync_failed",
+      text: "синхронизация не удалась",
+    });
+  }
+  return el("span", { className: "status-pill", text: "не настроен" });
+}
+
+function reservationNode(value) {
+  if (!value) return el("span", { className: "muted", text: "—" });
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return el("span", { className: "muted", text: "—" });
+  if (date.getTime() < Date.now()) {
+    return el("span", {
+      className: "status-pill status-sync_failed",
+      text: `истёк ${fmtMoscow(value)} МСК`,
+    });
+  }
+  return el("span", {
+    className: "status-pill status-pending_payment",
+    text: `до ${fmtMoscow(value)} МСК`,
+  });
+}
+
+/* ---------- unpaid & queue ---------- */
+
+function renderUnpaid(dashboard) {
+  const data = dashboard || {};
+  const unpaid = Array.isArray(data.unpaid) ? data.unpaid : [];
+  const queue = Array.isArray(data.queue) ? data.queue : [];
+
+  els.unpaidCount.textContent = `${unpaid.length} шт`;
+  els.queueCount.textContent = `${queue.length} шт`;
+
+  const unpaidRows = unpaid.map((item) => {
+    const reminded = item.reminded;
+    const reminderCell = reminded
+      ? el("div", { className: "reminded-ok", text: `✅ напомнили ${fmtTime(item.last_reminder_at)}` })
+      : el("span", { className: "muted", text: "ещё нет" });
+    let payLink = el("span", { className: "muted", text: "—" });
+    if (isHttpUrl(item.confirmation_url)) {
+      payLink = linkNode("открыть оплату", item.confirmation_url);
+    }
+    return [
+      el("span", { className: "mono", text: shortId(item.order_id) }),
+      money(item.total_rub),
+      contactNode(item.client_name, item.client_contact),
+      fmtAge(item.created_at),
+      reminderCell,
+      payLink,
+    ];
+  });
+
+  buildTable(
+    els.unpaidTable,
+    ["Заказ", "Сумма", "Контакт", "Возраст", "Напоминание", "Оплата"],
+    unpaidRows
+  );
+
+  const queueRows = queue.map((item) => [
+    el("span", { className: "mono", text: dash(item.id) }),
+    el("span", { className: "mono", text: shortId(item.order_id) }),
+    money(item.amount_rub),
+    el("span", { className: "log-error", text: dash(item.last_error) }),
+  ]);
+
+  buildTable(els.queueTable, ["ID", "Заказ", "Сумма", "Ошибка"], queueRows);
+}
+
+/* ---------- HITL requests ---------- */
+
+function sessionsBySessionId() {
+  const map = {};
+  (state.sessions || []).forEach((session) => {
+    if (session && session.session_id) map[session.session_id] = session;
+  });
+  return map;
+}
+
+function requestGridItem(label, valueNode) {
+  return el("div", {}, [
+    el("div", { className: "req-label", text: label }),
+    el("div", { className: "req-value" }, valueNode),
+  ]);
+}
+
+function renderRequestCard(request, sessionsMap) {
+  const status = request.status || "";
+  const session = sessionsMap[request.session_id] || null;
+  const clientName = request.client_name || (session && session.client_name) || "";
+  const clientContact = request.client_contact || (session && session.client_contact) || "";
+
+  const card = el("div", {
+    className: `request-card ${status === "pending_approval" ? "pending" : ""} ${
+      status === "failed" ? "failed" : ""
+    }`,
+  });
+
+  card.appendChild(
+    el("div", { className: "request-head" }, [
+      el("div", { className: "request-title" }, [
+        el("span", { className: "mono", text: `Заказ ${shortId(request.order_id)}` }),
+        el("span", { className: `status-pill status-${status || "unknown"}`, text: statusLabel(status) }),
+        request.kind
+          ? el("span", { className: "tag", text: request.kind === "cancel" ? "отмена" : "изменение" })
+          : null,
+      ]),
+      el("div", { className: "muted small", text: fmtDateTime(request.created_at) }),
+    ])
+  );
+
+  const oldTotal = request.old_total_rub;
+  const newTotal = request.new_total_rub;
+  const delta = request.delta_rub;
+  const deltaText =
+    delta === undefined || delta === null
+      ? "—"
+      : `${Number(delta) > 0 ? "+" : ""}${money(delta)}`;
+
+  card.appendChild(
+    el("div", { className: "request-grid" }, [
+      requestGridItem("Клиент", contactNode(clientName, clientContact)),
+      requestGridItem("Причина", el("span", { text: dash(request.reason) })),
+      requestGridItem(
+        "Тип решения",
+        el("span", {
+          className: "tag",
+          text: RESOLUTION_LABELS[request.resolution_type] || dash(request.resolution_type),
+        })
+      ),
+      requestGridItem(
+        "Было → Стало",
+        el("span", { text: `Было ${money(oldTotal)} → Стало ${money(newTotal)}` })
+      ),
+      requestGridItem("Разница", el("span", { text: deltaText })),
+      requestGridItem(
+        "Заявка",
+        el("span", { className: "mono small", text: shortId(request.request_id) })
+      ),
+    ])
+  );
+
+  if (request.last_error) {
+    card.appendChild(el("div", { className: "log-error", text: `Ошибка: ${request.last_error}` }));
+  }
+  if (request.decided_by) {
+    const note = request.manager_note ? ` · ${request.manager_note}` : "";
+    card.appendChild(
+      el("div", {
+        className: "muted small",
+        text: `Решение: ${request.decided_by}${note}`,
+      })
+    );
+  }
+
+  const actionable = status === "pending_approval" || status === "failed";
+  if (actionable) {
+    const nameInput = el("input", {
+      className: "input manager-name",
+      attrs: { type: "text", placeholder: "Ваше имя", autocomplete: "off" },
+    });
+    const noteInput = el("input", {
+      className: "input manager-note",
+      attrs: { type: "text", placeholder: "Комментарий", autocomplete: "off" },
+    });
+    const approveBtn = el("button", {
+      className: "btn btn-success",
+      text: "Одобрить",
+      attrs: { type: "button" },
+    });
+    const rejectBtn = el("button", {
+      className: "btn btn-danger",
+      text: "Отклонить",
+      attrs: { type: "button" },
+    });
+    approveBtn.addEventListener("click", () =>
+      decideRequest(request, "approve", card, nameInput, noteInput, [approveBtn, rejectBtn])
+    );
+    rejectBtn.addEventListener("click", () =>
+      decideRequest(request, "reject", card, nameInput, noteInput, [approveBtn, rejectBtn])
+    );
+
+    card.appendChild(
+      el("div", { className: "request-actions" }, [
+        el("div", { className: "field" }, [nameInput]),
+        el("div", { className: "field" }, [noteInput]),
+        approveBtn,
+        rejectBtn,
+      ])
+    );
+  }
+
+  return card;
+}
+
+function renderRequests(requests) {
+  const list = Array.isArray(requests) ? requests : [];
+  const signature = JSON.stringify({ requests: list, sessions: state.sessions });
+  if (signature === state.requestsSignature) return;
+  state.requestsSignature = signature;
+  if (!list.length) {
+    els.requestsList.replaceChildren(el("p", { className: "muted", text: "Заявок нет." }));
+    return;
+  }
+  const sessionsMap = sessionsBySessionId();
+  els.requestsList.replaceChildren(
+    ...list.map((request) => renderRequestCard(request, sessionsMap))
+  );
+}
+
+/* «Вводом» считаем только фокус внутри карточки заявки на активной вкладке:
+   там автообновление перерисовало бы DOM под руками (стирая ввод и фокус).
+   Фокус на кнопках/чекбоксах/селектах вне карточки обновление не блокирует —
+   иначе после клика по «Автообновлению» или смены статуса догоняющих
+   обновлений не было бы вовсе. Чат РОПа живёт по своей логике. */
+function isEditingOnActiveTab() {
+  if (state.activeTab === "chat") return false;
+  const active = document.activeElement;
+  if (!active || active === document.body) return false;
+  if (!active.closest) return false;
+  const card = active.closest(".request-card");
+  if (!card) return false;
+  const panel = card.closest(".panel");
+  return Boolean(panel && panel.classList.contains("active"));
+}
+
+async function loadRequests(silent, force) {
+  if (silent && !force && isEditingOnActiveTab()) {
+    // Пользователь работает с карточкой — откладываем, обновим на focusout.
+    state.pendingRefresh = true;
+    return;
+  }
+  state.pendingRefresh = false;
+  const status = state.requestStatus;
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  try {
+    const requests = await api(`/api/hitl/requests${query}`);
+    renderRequests(requests);
+  } catch (error) {
+    handleLoadError(error, silent, "Не удалось загрузить заявки");
+  }
+}
+
+async function decideRequest(request, action, card, nameInput, noteInput, buttons) {
+  const managerName = nameInput.value.trim();
+  if (!managerName) {
+    toast("Укажите ваше имя", "error");
+    nameInput.focus();
+    return;
+  }
+  buttons.forEach((button) => {
+    button.disabled = true;
+  });
+  try {
+    const result = await api(
+      `/api/hitl/requests/${encodeURIComponent(request.request_id)}/${action}`,
+      {
+        method: "POST",
+        body: { manager_name: managerName, note: noteInput.value.trim() },
+      }
+    );
+    const label = action === "approve" ? "Заявка одобрена" : "Заявка отклонена";
+    toast(label, "success", `статус: ${dash(result && result.status)}`);
+    await Promise.all([loadRequests(true, true), loadAudit(true), loadDashboard(true)]);
+  } catch (error) {
+    if (error.status === 401) return;
+    toast(
+      action === "approve" ? "Не удалось одобрить заявку" : "Не удалось отклонить заявку",
+      "error",
+      error.detail || error.message
+    );
+    buttons.forEach((button) => {
+      button.disabled = false;
+    });
+  }
+}
+
+/* ---------- audit ---------- */
+
+function auditDetailsNode(details) {
+  const full = safeJson(details);
+  const wrap = el("div", { className: "audit-details" });
+  if (full.length <= 200) {
+    wrap.textContent = full;
+    return wrap;
+  }
+  wrap.appendChild(el("div", { text: `${full.slice(0, 200)}…` }));
+  const more = el("details", { className: "audit-details-more" });
+  more.appendChild(el("summary", { text: "подробности" }));
+  more.appendChild(el("pre", { className: "audit-details-full", text: full }));
+  wrap.appendChild(more);
+  return wrap;
+}
+
+function renderAudit(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (!list.length) {
+    els.auditList.replaceChildren(el("p", { className: "muted", text: "Аудит-лог пуст." }));
+    return;
+  }
+  const rows = list.map((entry) => {
+    const hasDetails = entry.details && Object.keys(entry.details).length;
+    return el("div", { className: "audit-row" }, [
+      el("div", { className: "audit-time", text: fmtDateTime(entry.ts) }),
+      el("div", { className: "audit-main" }, [
+        el("div", { className: "audit-action", text: `${dash(entry.action)} · ${dash(entry.actor)}` }),
+        el("div", {
+          className: "small muted",
+          text: `заказ ${shortId(entry.order_id)} · заявка ${shortId(entry.request_id)}`,
+        }),
+        hasDetails ? auditDetailsNode(entry.details) : null,
+      ]),
+    ]);
+  });
+  els.auditList.replaceChildren(...rows);
+}
+
+async function loadAudit(silent) {
+  try {
+    const entries = await api("/api/hitl/audit?limit=100");
+    renderAudit(entries);
+  } catch (error) {
+    handleLoadError(error, silent, "Не удалось загрузить аудит-лог");
+  }
+}
+
+/* ---------- refunds ---------- */
+
+function renderRefundMessage(text) {
+  els.refundResult.replaceChildren(el("p", { className: "muted", text: text }));
+}
+
+function renderRefunds(data, orderId) {
+  const items = data && Array.isArray(data.items) ? data.items : [];
+  const paymentId = data && data.payment_id ? String(data.payment_id) : "—";
+  const head = el("div", { className: "request-head" }, [
+    el("div", { className: "request-title" }, [
+      el("span", { className: "mono", text: `Заказ ${orderId}` }),
+      el("span", { className: "muted small", text: `платёж ${paymentId}` }),
+    ]),
+  ]);
+  const nodes = [head];
+  if (!items.length) {
+    nodes.push(el("p", { className: "muted", text: "Возвратов по этому платежу нет." }));
+  } else {
+    items.forEach((item) => {
+      const amount = item && item.amount ? item.amount : {};
+      const value = amount && amount.value !== undefined ? amount.value : item && item.value;
+      const currency = amount && amount.currency ? amount.currency : "";
+      const status = item && item.status ? String(item.status) : "";
+      const statusClass = status === "succeeded" ? "executed" : status === "canceled" ? "failed" : "pending_payment";
+      const sumText = value === undefined || value === null ? "—" : money(value);
+      nodes.push(
+        el("div", { className: "audit-row" }, [
+          el("div", { className: "audit-time", text: fmtDateTime(item && item.created_at) }),
+          el("div", { className: "audit-main" }, [
+            el("div", { className: "audit-action" }, [
+              el("span", { className: "mono", text: dash(item && item.id) }),
+              el("span", {
+                className: `status-pill status-${statusClass}`,
+                text: dash(REFUND_STATUS_LABELS[status] || status),
+              }),
+            ]),
+            el("div", { className: "small muted" }, [
+              el("span", { text: `сумма: ${sumText}` }),
+              currency && currency !== "RUB"
+                ? el("span", { className: "mono", text: ` · ${currency}` })
+                : null,
+            ]),
+            item && item.description
+              ? el("div", { className: "audit-details", text: item.description })
+              : null,
+          ]),
+        ])
+      );
+    });
+  }
+  if (data && data.next_cursor) {
+    nodes.push(el("p", { className: "muted small", text: `следующая страница: ${data.next_cursor}` }));
+  }
+  els.refundResult.replaceChildren(...nodes);
+}
+
+async function loadRefunds() {
+  const orderId = els.refundOrderId.value.trim();
+  if (!orderId) {
+    toast("Укажите ID заказа", "error");
+    return;
+  }
+  els.refundBtn.disabled = true;
+  try {
+    const data = await api(`/api/orders/${encodeURIComponent(orderId)}/refunds`);
+    renderRefunds(data, orderId);
+  } catch (error) {
+    if (error.status === 401) return;
+    if (error.status === 503) {
+      // Недоступность возвратов (нет REST-конфига) — тост с detail; нет ключа
+      // на сервере — баннер уже показан в `api`.
+      if (!error.adminKeyMissing) {
+        const detail = error.detail || "Возвраты не настроены или недоступны";
+        toast("Возвраты недоступны", "error", detail);
+        renderRefundMessage(detail);
+      }
+      return;
+    }
+    if (error.status === 404) {
+      renderRefundMessage("Заказ не найден");
+      return;
+    }
+    if (error.status === 409) {
+      renderRefundMessage("у заказа нет платежа");
+      return;
+    }
+    toast("Не удалось получить возвраты", "error", error.detail || error.message);
+    renderRefundMessage(error.detail || error.message);
+  } finally {
+    els.refundBtn.disabled = false;
+  }
+}
+
+/* ---------- sessions ---------- */
+
+function renderSessionList() {
+  const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+  if (!sessions.length) {
+    els.sessionList.replaceChildren(el("p", { className: "muted", text: "Сессий пока нет." }));
+    return;
+  }
+  const nodes = sessions.map((session) => {
+    const active = state.selectedSession === session.session_id;
+    const button = el("button", {
+      className: `session-item${active ? " active" : ""}`,
+      attrs: { type: "button" },
+      on: { click: () => selectSession(session.session_id) },
+    });
+    button.appendChild(
+      el("div", { className: "session-item-top" }, [
+        el("span", { className: "session-item-id", text: shortId(session.session_id) }),
+        el("span", { className: "muted small", text: fmtDateTime(session.created_at) }),
+      ])
+    );
+    button.appendChild(
+      el("div", { className: "session-item-meta" }, [
+        el("span", { text: dashboardChannel(session.channel) }),
+        el("span", { text: `сообщений: ${num(session.messages)}` }),
+      ])
+    );
+    button.appendChild(
+      el("div", { className: "session-item-money" }, [
+        `корзина ${money(session.cart_total_rub)} · оплачено ${money(session.paid_total_rub)}`,
+      ])
+    );
+    if (session.client_name || session.client_contact) {
+      button.appendChild(
+        el("div", { className: "session-item-meta" }, [
+          el("span", { text: dash(session.client_name) }),
+          el("span", { className: "mono", text: dash(session.client_contact) }),
+        ])
+      );
+    }
+    return button;
+  });
+  els.sessionList.replaceChildren(...nodes);
+}
+
+function dashboardChannel(channel) {
+  return channel === "widget" ? "виджет" : dash(channel);
+}
+
+async function loadSessions(silent) {
+  try {
+    const sessions = await api("/api/rop/sessions");
+    state.sessions = Array.isArray(sessions) ? sessions : [];
+    renderSessionList();
+  } catch (error) {
+    handleLoadError(error, silent, "Не удалось загрузить сессии");
+  }
+}
+
+function hasTextSelection() {
+  const selection = document.getSelection ? document.getSelection() : null;
+  return Boolean(selection && selection.toString && selection.toString().trim());
+}
+
+function isTypingOnDialogsTab() {
+  const active = document.activeElement;
+  if (!active || active === document.body) return false;
+  const tag = active.tagName;
+  return (
+    tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(active.isContentEditable)
+  );
+}
+
+/* Обновляем детали выбранного диалога при автообновлении, чтобы новые
+   сообщения появлялись без повторного клика. Пропускаем, если пользователь
+   выделяет текст или что-то вводит: перерисовка сбила бы их. */
+async function refreshSelectedSession(silent) {
+  const sessionId = state.selectedSession;
+  if (!sessionId) return;
+  if (hasTextSelection() || isTypingOnDialogsTab()) return;
+  try {
+    const detail = await api(`/api/rop/sessions/${encodeURIComponent(sessionId)}`);
+    if (state.selectedSession !== sessionId) return;
+    if (hasTextSelection() || isTypingOnDialogsTab()) return;
+    renderSessionDetail(detail);
+  } catch (error) {
+    handleLoadError(error, silent, "Не удалось загрузить диалог");
+  }
+}
+
+async function selectSession(sessionId) {
+  state.selectedSession = sessionId;
+  state.sessionDetailSignature = null;
+  renderSessionList();
+  els.sessionDetail.replaceChildren(el("p", { className: "muted", text: "Загрузка диалога…" }));
+  try {
+    const detail = await api(`/api/rop/sessions/${encodeURIComponent(sessionId)}`);
+    renderSessionDetail(detail);
+  } catch (error) {
+    if (error.status === 401) return;
+    els.sessionDetail.replaceChildren(
+      el("p", { className: "muted", text: error.detail || "Не удалось загрузить диалог" })
+    );
+  }
+}
+
+function renderSessionDetail(detail) {
+  const data = detail || {};
+  const signature = JSON.stringify(data);
+  if (signature === state.sessionDetailSignature) return;
+  state.sessionDetailSignature = signature;
+  const nodes = [];
+
+  nodes.push(
+    el("div", { className: "detail-head" }, [
+      el("div", { className: "detail-title" }, [
+        el("span", { className: "mono", text: String(data.session_id || "—") }),
+        el("span", { className: "tag", text: dashboardChannel(data.channel) }),
+      ]),
+      el("div", { className: "detail-meta" }, [
+        el("span", { text: `создана: ${fmtDateTime(data.created_at)}` }),
+        data.client_name ? el("span", { text: `клиент: ${data.client_name}` }) : null,
+        data.client_contact ? el("span", { className: "mono", text: data.client_contact }) : null,
+      ]),
+    ])
+  );
+
+  const messages = Array.isArray(data.messages) ? data.messages : [];
+  const messageNodes = messages.map((message) => {
+    const role = message.role === "user" ? "user" : message.role === "assistant" ? "assistant" : "tool";
+    return el("div", { className: `message ${role}` }, [
+      el("div", { className: "msg-role", text: ROLE_LABELS[message.role] || dash(message.role) }),
+      el("div", { text: dash(message.content) }),
+    ]);
+  });
+  nodes.push(
+    el("div", { className: "messages" }, messageNodes.length ? messageNodes : [el("p", { className: "muted", text: "Сообщений нет." })])
+  );
+
+  const cart = data.cart || {};
+  const cartItems = Array.isArray(cart.items) ? cart.items : [];
+  nodes.push(el("h3", { text: "Корзина" }));
+  if (!cartItems.length) {
+    nodes.push(el("p", { className: "muted", text: "Корзина пуста." }));
+  } else {
+    const cartTable = el("table", { className: "table" });
+    buildTable(
+      cartTable,
+      ["Позиция", "Кол-во", "Ед.", "Сумма"],
+      cartItems.map((item) => {
+        const line = item.line || {};
+        return [
+          dash(line.description || item.sku),
+          num(line.quantity),
+          dash(line.unit),
+          money(line.amount),
+        ];
+      })
+    );
+    nodes.push(el("div", { className: "table-wrap" }, [cartTable]));
+    nodes.push(el("p", { className: "muted small", text: `Итого по корзине: ${money(cart.total_rub)}` }));
+  }
+
+  const orders = Array.isArray(data.orders) ? data.orders : [];
+  nodes.push(el("h3", { text: "Заказы" }));
+  if (!orders.length) {
+    nodes.push(el("p", { className: "muted", text: "Заказов нет." }));
+  } else {
+    const ordersTable = el("table", { className: "table" });
+    buildTable(
+      ordersTable,
+      ["Заказ", "Статус", "Режим", "Сумма", "Оплачено", "Остаток", "МойСклад", "Резерв до", "Оплата"],
+      orders.map((order) => [
+        el("span", { className: "mono", text: shortId(order.order_id) }),
+        el("span", { className: `status-pill status-${order.status || "unknown"}`, text: statusLabel(order.status) }),
+        paymentModeNode(order.payment_mode),
+        money(order.total_rub),
+        money(order.paid_rub),
+        money(order.remaining_rub),
+        msSyncNode(order),
+        reservationNode(order.reservation_expires_at),
+        isHttpUrl(order.confirmation_url)
+          ? linkNode("ссылка", order.confirmation_url)
+          : el("span", { className: "muted", text: "—" }),
+      ])
+    );
+    nodes.push(el("div", { className: "table-wrap" }, [ordersTable]));
+  }
+
+  els.sessionDetail.replaceChildren(...nodes);
+}
+
+/* ---------- chat ---------- */
+
+function chatBubble(role, text) {
+  const node = el("div", { className: `chat-bubble ${role}` });
+  node.textContent = text;
+  els.chatLog.appendChild(node);
+  els.chatLog.scrollTop = els.chatLog.scrollHeight;
+  return node;
+}
+
+function appendToolTrace(trace, degraded, steps) {
+  const items = Array.isArray(trace) ? trace : [];
+  if (degraded) {
+    els.chatLog.appendChild(
+      el("div", {
+        className: "chat-degraded",
+        text: "Ответ деградирован: агент остановился по таймауту.",
+      })
+    );
+  }
+  if (!items.length) return;
+  const details = el("details", { className: "trace" });
+  details.appendChild(
+    el("summary", { text: `Инструменты: ${items.length} · шагов: ${dash(steps)}` })
+  );
+  items.forEach((entry) => {
+    const result = entry && entry.result;
+    const failed = result && typeof result === "object" && result.error;
+    const statusText = failed ? "ошибка" : "ok";
+    let preview = "";
+    if (result !== undefined) {
+      preview = safeJson(result, 200);
+    }
+    details.appendChild(
+      el("div", { className: "trace-row" }, [
+        el("span", { text: `${dash(entry && entry.tool)} · ${statusText}` }),
+        preview ? el("div", { text: preview }) : null,
+      ])
+    );
+  });
+  els.chatLog.appendChild(details);
+  els.chatLog.scrollTop = els.chatLog.scrollHeight;
+}
+
+function setChatBusy(busy) {
+  state.chatBusy = busy;
+  els.chatSend.disabled = busy;
+  els.chatInput.disabled = busy;
+  els.chatWait.classList.toggle("hidden", !busy);
+}
+
+async function sendChat(text) {
+  const message = (text || "").trim();
+  if (!message || state.chatBusy) return null;
+  chatBubble("user", message);
+  els.chatInput.value = "";
+  setChatBusy(true);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
+  let response = null;
+  try {
+    const body = { message: message };
+    if (state.ropSessionId) body.session_id = state.ropSessionId;
+    response = await api("/api/rop/chat", {
+      method: "POST",
+      body: body,
+      signal: controller.signal,
+    });
+    if (response && response.session_id) {
+      const sessionId = String(response.session_id);
+      state.ropSessionId = sessionId.startsWith(ROP_PREFIX) ? sessionId : `${ROP_PREFIX}${sessionId}`;
+    }
+    chatBubble("assistant", (response && response.content) || "(пустой ответ)");
+    if (response) appendToolTrace(response.tool_trace, response.degraded, response.steps);
+  } catch (error) {
+    response = null;
+    if (error && error.name === "AbortError") {
+      chatBubble("system", "Агент не ответил за 100 секунд — попробуйте ещё раз.");
+    } else if (error.status !== 401) {
+      chatBubble("system", `Ошибка: ${error.detail || error.message}`);
+    }
+  } finally {
+    clearTimeout(timer);
+    setChatBusy(false);
+    els.chatInput.focus();
+  }
+  return response;
+}
+
+/* ---------- external logs ---------- */
+
+function fillSelect(select, values, placeholder) {
+  const current = select.value;
+  select.replaceChildren(el("option", { text: placeholder, attrs: { value: "" } }));
+  values.forEach((value) => {
+    select.appendChild(el("option", { text: value, attrs: { value: value } }));
+  });
+  if (values.includes(current)) select.value = current;
+}
+
+function renderStatusCounters() {
+  const stats = (state.dashboard && state.dashboard.call_stats) || {};
+  const byStatus = stats.by_status || {};
+  const entries = Object.entries(byStatus);
+  if (!entries.length) {
+    els.statusCounters.replaceChildren(el("span", { className: "muted small", text: "Нет вызовов за 24 ч." }));
+    return;
+  }
+  els.statusCounters.replaceChildren(
+    ...entries.map(([status, count]) => {
+      let cls = "status-counter";
+      if (status === "ok") cls += " is-ok";
+      else if (status === "fallback") cls += " is-fallback";
+      else cls += " is-error";
+      return el("span", { className: cls }, [
+        el("span", { text: status }),
+        el("strong", { text: num(count) }),
+      ]);
+    })
+  );
+}
+
+function renderLogs() {
+  const rows = (state.logs || []).filter((call) => {
+    if (state.logService && call.service !== state.logService) return false;
+    if (state.logStatus && call.status !== state.logStatus) return false;
+    return true;
+  });
+  const tableRows = rows.map((call) => [
+    fmtDateTime(call.ts),
+    dash(call.service),
+    el("span", { className: "mono", text: dash(call.tool_name) }),
+    el("span", {
+      className: `status-pill status-${call.status === "ok" ? "executed" : call.status === "fallback" ? "pending_payment" : "failed"}`,
+      text: dash(call.status),
+    }),
+    num(call.latency_ms),
+    call.fallback_used ? "да" : "нет",
+    el("div", { className: "log-params", text: safeJson(call.params, 220) }),
+    el("div", { className: "log-error", text: call.error_text ? String(call.error_text) : "" }),
+  ]);
+  buildTable(
+    els.logsTable,
+    ["Время", "Сервис", "Инструмент", "Статус", "мс", "Fallback", "Параметры", "Ошибка"],
+    tableRows
+  );
+}
+
+async function loadLogs(silent) {
+  try {
+    const calls = await api("/api/logs/external?limit=200");
+    state.logs = Array.isArray(calls) ? calls : [];
+    const services = Array.from(new Set(state.logs.map((call) => call.service).filter(Boolean))).sort();
+    const statuses = Array.from(new Set(state.logs.map((call) => call.status).filter(Boolean))).sort();
+    fillSelect(els.logService, services, "Все");
+    fillSelect(els.logStatus, statuses, "Все");
+    els.logService.value = state.logService;
+    els.logStatus.value = state.logStatus;
+    if (els.logService.value !== state.logService) state.logService = els.logService.value;
+    if (els.logStatus.value !== state.logStatus) state.logStatus = els.logStatus.value;
+    renderStatusCounters();
+    renderLogs();
+  } catch (error) {
+    handleLoadError(error, silent, "Не удалось загрузить логи");
+  }
+}
+
+/* ---------- demo controls ---------- */
+
+function tickSummary(report) {
+  const data = report || {};
+  const sent = Array.isArray(data.reminders_sent) ? data.reminders_sent.length : 0;
+  const errors = Array.isArray(data.poll_errors) ? data.poll_errors.length : 0;
+  const parts = [
+    `polled: ${num(data.polled)}`,
+    `reminders_sent: ${num(sent)}`,
+    `poll_errors: ${num(errors)}`,
+    `timed_out: ${data.timed_out ? "да" : "нет"}`,
+  ];
+  if (data.poll_fallback) parts.push("fallback: да");
+  if (Array.isArray(data.extra_payments_paid) && data.extra_payments_paid.length) {
+    parts.push(`доплаты: ${num(data.extra_payments_paid.length)}`);
+  }
+  if (data.digest_id !== undefined && data.digest_id !== null) {
+    parts.push(`сводка: #${data.digest_id}`);
+  }
+  return parts.join(" · ");
+}
+
+async function refreshAfterMutation() {
+  await loadDashboard(true);
+  await loadMoyskladStatus(true);
+  if (state.activeTab === "requests") await loadRequests(true);
+  if (state.activeTab === "dialogs") await loadSessions(true);
+  if (state.activeTab === "logs") await loadLogs(true);
+}
+
+async function runTick(force) {
+  try {
+    const report = await api("/api/autonomy/tick", {
+      method: "POST",
+      body: { force_reminders: Boolean(force) },
+    });
+    toast(force ? "Напоминания отправлены" : "Тик автономности выполнен", "success", tickSummary(report));
+    await refreshAfterMutation();
+  } catch (error) {
+    if (error.status === 401) return;
+    toast("Тик не выполнен", "error", error.detail || error.message);
+  }
+}
+
+/* Операторские действия (сид/сброс) на открытом дашборде: форма входа скрыта,
+   а сервер требует секрет оператора. На 401 спрашиваем его один раз, кладём в
+   sessionStorage (тот же ключ, что и у формы) и повторяем запрос. Отмена или
+   повторный отказ — пробрасываем ошибку с текстом сервера. */
+async function withOperatorSecret(action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error.status !== 401 || !state.demoMode) throw error;
+    const secret = window.prompt("Секрет оператора");
+    if (!secret || !secret.trim()) throw error;
+    sessionStorage.setItem(OPERATOR_STORE, secret.trim());
+    return await action();
+  }
+}
+
+async function runNightSeed() {
+  try {
+    const result = await withOperatorSecret(() =>
+      api("/api/demo/reset?seed_night=true", {
+        method: "POST",
+        noLogout: true,
+      })
+    );
+    const seeded = result && Array.isArray(result.seeded_sessions) ? result.seeded_sessions.length : 0;
+    toast("Ночной сид выполнен", "success", `seeded_sessions: ${num(seeded)}`);
+    await refreshAfterMutation();
+  } catch (error) {
+    toast("Ночной сид не выполнен", "error", error.detail || error.message);
+  }
+}
+
+async function runReset() {
+  const confirmed = window.confirm(
+    "Сбросить базу к демо-состоянию? Текущие записи будут восстановлены из сида."
+  );
+  if (!confirmed) return;
+  try {
+    const result = await withOperatorSecret(() =>
+      api("/api/demo/reset", { method: "POST", noLogout: true })
+    );
+    toast("База сброшена", "success", `status: ${dash(result && result.status)}`);
+    state.sessions = [];
+    state.selectedSession = null;
+    state.logs = [];
+    state.ropSessionId = null;
+    state.requestsSignature = null;
+    state.pendingRefresh = false;
+    state.sessionDetailSignature = null;
+    await refreshAfterMutation();
+  } catch (error) {
+    toast("Сброс не выполнен", "error", error.detail || error.message);
+  }
+}
+
+/* ---------- toolbar & tabs ---------- */
+
+async function handleAction(action) {
+  if (action === "seed-night") return runNightSeed();
+  if (action === "tick") return runTick(false);
+  if (action === "remind-all") return runTick(true);
+  if (action === "reset") return runReset();
+  if (action === "refresh") {
+    await loadDashboard(false);
+    await loadMoyskladStatus(false);
+    if (state.activeTab === "requests") await loadRequests(false);
+    if (state.activeTab === "dialogs") await loadSessions(false);
+    if (state.activeTab === "logs") await loadLogs(false);
+    return undefined;
+  }
+  return undefined;
+}
+
+function activateTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll(".tab").forEach((node) => {
+    node.classList.toggle("active", node.dataset.tab === tab);
+  });
+  document.querySelectorAll(".panel").forEach((node) => {
+    node.classList.toggle("active", node.dataset.panel === tab);
+  });
+  if (tab === "requests") {
+    loadRequests(true);
+    loadAudit(true);
+  } else if (tab === "unpaid") {
+    if (state.dashboard) renderUnpaid(state.dashboard);
+  } else if (tab === "dialogs") {
+    if (!state.sessions.length) loadSessions(true);
+  } else if (tab === "logs") {
+    loadLogs(true);
+  }
+}
+
+function startAutoRefresh() {
+  stopAutoRefresh();
+  state.autoTimer = setInterval(async () => {
+    if (!state.loggedIn) return;
+    await loadDashboard(true);
+    await loadMoyskladStatus(true);
+    if (state.activeTab === "requests") await loadRequests(true);
+    if (state.activeTab === "dialogs") {
+      await loadSessions(true);
+      await refreshSelectedSession(true);
+    }
+    if (state.activeTab === "logs") await loadLogs(true);
+  }, AUTO_REFRESH_MS);
+}
+
+function stopAutoRefresh() {
+  if (state.autoTimer !== null) {
+    clearInterval(state.autoTimer);
+    state.autoTimer = null;
+  }
+}
+
+/* ---------- bootstrap ---------- */
+
+async function initialLoad() {
+  // Каркас рисуем сразу, не дожидаясь последовательно статуса МойСклад:
+  // дашборд, статус МС, сессии, заявки и аудит грузятся параллельно, а
+  // медленный/упавший МС не блокирует остальные блоки (allSettled).
+  renderMoysklad();
+  if (els.requestsList) {
+    els.requestsList.replaceChildren(
+      el("p", { className: "muted", text: "Загрузка заявок…" })
+    );
+  }
+  await Promise.allSettled([
+    loadDashboard(false),
+    loadMoyskladStatus(true),
+    loadSessions(true),
+    loadRequests(false),
+    loadAudit(true),
+  ]);
+}
+
+function bindEvents() {
+  els.loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const key = els.adminKey.value.trim();
+    if (!key) {
+      els.loginError.textContent = "Введите ключ менеджера";
+      return;
+    }
+    els.loginBtn.disabled = true;
+    els.loginError.textContent = "";
+    const result = await attemptLogin(key);
+    els.loginBtn.disabled = false;
+    if (!result.ok) {
+      els.loginError.textContent = result.message;
+      els.adminKey.focus();
+      return;
+    }
+    sessionStorage.setItem(KEY_STORE, key);
+    const operatorSecret = els.operatorSecret ? els.operatorSecret.value.trim() : "";
+    if (operatorSecret) {
+      sessionStorage.setItem(OPERATOR_STORE, operatorSecret);
+      els.operatorSecret.value = "";
+    } else {
+      sessionStorage.removeItem(OPERATOR_STORE);
+    }
+    els.adminKey.value = "";
+    enterApp();
+    await initialLoad();
+  });
+
+  els.logoutBtn.addEventListener("click", () => logout(""));
+
+  if (els.quickReconcile) {
+    els.quickReconcile.addEventListener("click", () => runQuickCommand("reconcile"));
+  }
+  if (els.quickMsStatus) {
+    els.quickMsStatus.addEventListener("click", () => runQuickCommand("ms"));
+  }
+
+  document.querySelectorAll(".toolbar [data-action]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const target = button;
+      target.disabled = true;
+      try {
+        await handleAction(target.dataset.action);
+      } finally {
+        target.disabled = false;
+      }
+    });
+  });
+
+  document.querySelectorAll(".tab").forEach((tab) => {
+    tab.addEventListener("click", () => activateTab(tab.dataset.tab));
+  });
+
+  els.requestStatus.addEventListener("change", () => {
+    state.requestStatus = els.requestStatus.value;
+    loadRequests(false);
+  });
+
+  // Фокус ушёл из карточки заявки — выполняем отложенное автообновление,
+  // если предыдущий тик был пропущен из-за ввода в карточке.
+  document.addEventListener("focusout", (event) => {
+    const card = event.target && event.target.closest ? event.target.closest(".request-card") : null;
+    if (!card) return;
+    if (isEditingOnActiveTab()) return;
+    if (!state.pendingRefresh || state.activeTab !== "requests") return;
+    state.pendingRefresh = false;
+    loadRequests(true, true);
+  });
+
+  els.refundBtn.addEventListener("click", loadRefunds);
+  els.refundOrderId.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      loadRefunds();
+    }
+  });
+
+  els.sessionsRefresh.addEventListener("click", () => loadSessions(false));
+
+  els.chatForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendChat(els.chatInput.value);
+  });
+  els.chatInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      sendChat(els.chatInput.value);
+    }
+  });
+  els.chatChips.querySelectorAll(".chip").forEach((chip) => {
+    chip.addEventListener("click", () => sendChat(chip.textContent || ""));
+  });
+
+  els.logService.addEventListener("change", () => {
+    state.logService = els.logService.value;
+    renderLogs();
+  });
+  els.logStatus.addEventListener("change", () => {
+    state.logStatus = els.logStatus.value;
+    renderLogs();
+  });
+  els.logsRefresh.addEventListener("click", () => loadLogs(false));
+
+  els.autoRefresh.addEventListener("change", () => {
+    if (els.autoRefresh.checked) startAutoRefresh();
+    else stopAutoRefresh();
+  });
+}
+
+function cacheElements() {
+  els.loginScreen = $("#login-screen");
+  els.loginForm = $("#login-form");
+  els.adminKey = $("#admin-key");
+  els.operatorSecret = $("#operator-secret");
+  els.loginBtn = $("#login-btn");
+  els.loginError = $("#login-error");
+  els.app = $("#app");
+  els.demoBadge = $("#demo-badge");
+  els.banner = $("#banner");
+  els.kpi = $("#kpi");
+  els.msBody = $("#ms-body");
+  els.msTs = $("#ms-ts");
+  els.quickReconcile = $("#quick-reconcile");
+  els.quickMsStatus = $("#quick-ms-status");
+  els.quickResult = $("#quick-result");
+  els.funnel = $("#funnel");
+  els.digestText = $("#digest-text");
+  els.digestTs = $("#digest-ts");
+  els.tabRequestsBadge = $("#tab-requests-badge");
+  els.requestsList = $("#requests-list");
+  els.requestStatus = $("#request-status");
+  els.refundOrderId = $("#refund-order-id");
+  els.refundBtn = $("#refund-btn");
+  els.refundResult = $("#refund-result");
+  els.auditList = $("#audit-list");
+  els.unpaidTable = $("#unpaid-table");
+  els.unpaidCount = $("#unpaid-count");
+  els.queueTable = $("#queue-table");
+  els.queueCount = $("#queue-count");
+  els.sessionList = $("#session-list");
+  els.sessionDetail = $("#session-detail");
+  els.sessionsRefresh = $("#sessions-refresh");
+  els.chatLog = $("#chat-log");
+  els.chatChips = $("#chat-chips");
+  els.chatForm = $("#chat-form");
+  els.chatInput = $("#chat-input");
+  els.chatSend = $("#chat-send");
+  els.chatWait = $("#chat-wait");
+  els.logService = $("#log-service");
+  els.logStatus = $("#log-status");
+  els.logsRefresh = $("#logs-refresh");
+  els.statusCounters = $("#status-counters");
+  els.logsTable = $("#logs-table");
+  els.autoRefresh = $("#auto-refresh");
+  els.logoutBtn = $("#logout-btn");
+  els.toasts = $("#toasts");
+}
+
+async function bootstrap() {
+  cacheElements();
+  bindEvents();
+  if (await probeOpenDashboard()) {
+    enterDemo();
+    await initialLoad();
+    return;
+  }
+  const savedKey = sessionStorage.getItem(KEY_STORE);
+  if (!savedKey) {
+    showLogin("");
+    return;
+  }
+  const result = await attemptLogin(savedKey);
+  if (!result.ok) {
+    sessionStorage.removeItem(KEY_STORE);
+    showLogin(result.message);
+    return;
+  }
+  enterApp();
+  await initialLoad();
+}
+
+document.addEventListener("DOMContentLoaded", bootstrap);

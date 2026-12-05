@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>ИИ-консультант</title>
+    <link rel="stylesheet" href="/widget.css" />
+  </head>
+  <body>
+    <div class="app" id="app">
+      <header class="header">
+        <div class="header-text">
+          <div class="header-title" id="widget-brand">ИИ-консультант</div>
+          <div class="header-sub" id="widget-tagline">
+            Онлайн 24/7 — отвечу, посчитаю и оформлю оплату
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="icon-btn" id="new-dialog" title="Новый диалог">
+            Новый диалог
+          </button>
+          <button type="button" class="icon-btn close-btn" id="close-btn" title="Закрыть" aria-label="Закрыть">
+            ×
+          </button>
+        </div>
+      </header>
+
+      <nav class="tenant-bar" id="tenant-switch" aria-label="Выбор магазина"></nav>
+
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab is-active" id="tab-chat" role="tab" aria-selected="true">
+          Чат
+        </button>
+        <button type="button" class="tab" id="tab-cart" role="tab" aria-selected="false">
+          Корзина · 0 · 0,00 ₽
+        </button>
+      </nav>
+
+      <main class="body">
+        <section class="panel panel-chat" id="panel-chat" role="tabpanel">
+          <div class="messages" id="messages" aria-live="polite">
+            <div class="empty-hint" id="empty-hint">
+              Здравствуйте! Опишите задачу — подберу материалы, посчитаю и оформлю оплату.
+            </div>
+            <div class="quick-starts" id="quick-starts">
+              <button type="button" class="chip">Палубная доска на террасу 4×3 м</button>
+              <button type="button" class="chip">Сколько стоит покраска?</button>
+              <button type="button" class="chip">Какие доски есть в наличии?</button>
+            </div>
+          </div>
+
+          <div class="order-card is-hidden" id="order-card"></div>
+
+          <div class="contact" id="contact">
+            <div class="contact-saved is-hidden" id="contact-saved"></div>
+            <button type="button" class="contact-toggle" id="contact-toggle">
+              Оставить контакт для менеджера
+            </button>
+            <form class="contact-form is-hidden" id="contact-form">
+              <input type="text" id="contact-name" placeholder="Имя" autocomplete="name" />
+              <input type="text" id="contact-value" placeholder="Телефон или email" autocomplete="tel" />
+              <button type="submit" class="save-btn" id="contact-save">Сохранить</button>
+              <div class="contact-note">Демо: укажите вымышленные данные</div>
+            </form>
+          </div>
+
+          <form class="composer" id="composer">
+            <textarea
+              id="input"
+              rows="1"
+              placeholder="Напишите сообщение…"
+              aria-label="Сообщение"
+            ></textarea>
+            <button type="submit" class="send-btn" id="send-btn" title="Отправить" aria-label="Отправить">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M4 12l16-8-6 8 6 8-16-8Z" fill="currentColor" />
+              </svg>
+            </button>
+          </form>
+        </section>
+
+        <section class="panel panel-cart is-hidden" id="panel-cart" role="tabpanel">
+          <div class="order-prefs" id="order-prefs">
+            <div class="pref-group">
+              <div class="pref-label">Оплата</div>
+              <div class="seg" id="payment-mode"></div>
+              <div class="pref-hint" id="deposit-hint"></div>
+            </div>
+            <div class="pref-group">
+              <div class="pref-label">Доставка</div>
+              <div class="seg seg-wrap" id="delivery-mode"></div>
+              <div class="pref-hint" id="delivery-hint"></div>
+            </div>
+          </div>
+          <div class="cart-reservation is-hidden" id="cart-reservation"></div>
+          <div class="cart-list" id="cart-list"></div>
+          <div class="cart-footer">
+            <div class="cart-total">
+              <span class="cart-total-label">Итого</span>
+              <span class="cart-total-value" id="cart-total">0,00 ₽</span>
+            </div>
+            <button type="button" class="pay-btn" id="checkout-btn" disabled>
+              Оформить оплату
+            </button>
+          </div>
+        </section>
+      </main>
+
+      <div class="toast is-hidden" id="toast" role="status"></div>
+    </div>
+
+    <script src="/widget-app.js"></script>
+  </body>
+</html>
