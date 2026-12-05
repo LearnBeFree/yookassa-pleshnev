@@ -63,6 +63,34 @@ def progress_label(tool_name: str) -> str:
     return TOOL_PROGRESS_LABELS.get(tool_name, "Выполняю действие…")
 
 
+_CONTACT_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_CONTACT_PHONE_RE = re.compile(r"\+?[78][\d\s\-()]{10,18}")
+
+
+def extract_contact(text: str) -> str | None:
+    """Достать контакт из аргумента модели: email или российский телефон.
+
+    Модель регулярно передаёт контакт вместе с пояснением («Иван, телефон
+    +7 …»), поэтому кандидат ищется внутри строки, а не только как вся
+    строка. Телефон принимается, если после очистки он приводится к E.164
+    (11 цифр, ведущая 7/8) — тот же рисунок, что уйдёт в чек. Возвращается
+    нормализованный телефон (`+7…`) или email, иначе `None`.
+    """
+    text = text.strip()
+    if "@" in text:
+        email = _CONTACT_EMAIL_RE.search(text)
+        return email.group(0) if email else None
+    candidates = [text, *(m.group(0) for m in _CONTACT_PHONE_RE.finditer(text))]
+    for candidate in candidates:
+        digits = re.sub(r"\D", "", candidate)
+        if len(digits) != 11 or digits[0] not in ("7", "8"):
+            continue
+        if digits[0] == "8":
+            digits = "7" + digits[1:]
+        return f"+{digits}"
+    return None
+
+
 def _contact_is_valid(contact: str) -> bool:
     """Контакт — email (есть '@') или российский телефон в E.164-виде.
 
@@ -369,18 +397,23 @@ class ToolRouter:
             _function(
                 "save_client_contact",
                 "Сохранить имя и контакт клиента для заказа и чека. Вызывай, когда клиент "
-                "назвал имя и телефон или email. Контакт проверяется: email содержит '@', "
-                "телефон — российский (+7/8, 10–11 цифр). Без корректного контакта заказ "
-                "с оплатой не создаётся.",
+                "назвал имя и телефон или email. Телефон/email из чата система сохраняет "
+                "сама (в модель он приходит маскированным `[PHONE_REDACTED]`) — тогда "
+                "передавай только имя. Контакт проверяется: email содержит '@', телефон — "
+                "российский (+7/8, 11 цифр). Без корректного контакта заказ с оплатой не "
+                "создаётся.",
                 _object(
                     {
                         "name": {"type": "string", "description": "Имя клиента"},
                         "contact": {
                             "type": "string",
-                            "description": "Телефон (+7…/8…) или email клиента",
+                            "description": (
+                                "Телефон (+7…/8…) или email клиента; не заполняй, если "
+                                "клиент уже указал контакт в форме или в чате"
+                            ),
                         },
                     },
-                    ["name", "contact"],
+                    ["name"],
                 ),
             ),
             _function(
@@ -722,14 +755,22 @@ class ToolRouter:
     ) -> dict[str, Any]:
         """Сохранить имя и контакт клиента в диалог с валидацией формата."""
         name = str(arguments.get("name", "")).strip()
-        contact = str(arguments.get("contact", "")).strip()
+        contact = extract_contact(str(arguments.get("contact", "")))
         if not name:
             raise ValueError("имя клиента не может быть пустым")
-        if not _contact_is_valid(contact):
-            raise ValueError(
-                "контакт должен быть email (содержит '@') или российским телефоном "
-                "(+7/8, 10–11 цифр)"
-            )
+        if contact is None:
+            # Контакт уже мог быть сохранён формой виджета или автоперехватом
+            # из чата (в LLM номер приходит маскированным): тогда тул лишь
+            # дополняет имя и не требует повторно присылать телефон.
+            stored = self._dialog.get_contact(session_id)
+            stored_contact = stored[1].strip() if stored is not None else ""
+            if not stored_contact:
+                raise ValueError(
+                    "контакт должен быть email (содержит '@') или российским телефоном "
+                    "(+7/8, 11 цифр); если номер прислан в чате — попроси клиента "
+                    "ввести его в форме контакта виджета"
+                )
+            contact = stored_contact
         self._dialog.ensure_session(session_id)
         self._dialog.set_contact(session_id, name, contact)
         # Результат тула уходит в role='tool' и дальше в LLM без отдельного

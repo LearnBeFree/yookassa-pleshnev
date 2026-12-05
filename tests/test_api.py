@@ -396,6 +396,37 @@ async def test_chat_continues_history_with_same_session(settings: Settings) -> N
         assert contents == ["Привет", "Первый ответ", "Ещё вопрос", "Второй ответ"]
 
 
+async def test_chat_captures_contact_before_masking(settings: Settings) -> None:
+    """Телефон из чата сохраняется до маскирования и попадает в сессию.
+
+    В LLM реплика уходит с `[PHONE_REDACTED]`, поэтому модель не может
+    передать номер тулом: контакт перехватывается на входе эндпоинта.
+    """
+    script = [_completion("Первый ответ"), _completion("Контакт принят")]
+    app = _make_app(settings, llm_script=script)
+    async for client in _client(app):
+        first = await client.post("/api/chat", json={"message": "Привет"})
+        session_id = first.json()["session_id"]
+        second = await client.post(
+            "/api/chat",
+            json={
+                "session_id": session_id,
+                "message": "Иван, телефон +7 916 555-12-34",
+            },
+        )
+
+        assert second.status_code == 200
+        row = (
+            _conn(app)
+            .execute(
+                "SELECT client_contact FROM sessions WHERE session_id = ?",
+                (session_id,),
+            )
+            .fetchone()
+        )
+        assert row["client_contact"] == "+79165551234"
+
+
 async def test_chat_llm_not_allowed_hides_internals(settings: Settings) -> None:
     """Ответ 500 на отклонение по allowlist не раскрывает модель/провайдера."""
     payload = _completion("не должно дойти")

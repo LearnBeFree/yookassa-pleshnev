@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -497,6 +498,66 @@ async def test_save_client_contact_accepts_valid(
     assert row["client_name"] == "Иван"
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Иван, телефон +7 916 555-12-34",
+        "тел.: 8 (916) 555-12-34",
+        "+79165551234 доб. 5",
+    ],
+)
+async def test_save_client_contact_extracts_phone_from_sentence(
+    conn: sqlite3.Connection, router: ToolRouter, raw: str
+) -> None:
+    """Телефон вытаскивается из реплики с пояснением, а не отклоняется.
+
+    Живой прогон: модель передала «Иван, телефон +7 …» целиком, и строгая
+    проверка «вся строка — телефон» роняла сохранение контакта, блокируя
+    оформление заказа и оплату.
+    """
+    result = await router.dispatch(
+        "save_client_contact", {"name": "Иван", "contact": raw}, "s-contact-sentence"
+    )
+
+    assert "error" not in result
+    row = conn.execute(
+        "SELECT client_contact FROM sessions WHERE session_id = ?",
+        ("s-contact-sentence",),
+    ).fetchone()
+    assert row is not None
+    assert re.sub(r"\D", "", row["client_contact"]) == "79165551234"
+
+
+async def test_save_client_contact_updates_name_with_saved_contact(
+    conn: sqlite3.Connection, router: ToolRouter
+) -> None:
+    """Повторный вызов без контакта обновляет имя, если контакт уже сохранён.
+
+    В модель телефон приходит маскированным: если контакт сохранён
+    автоперехватом из чата, тул не должен требовать его заново.
+    """
+    first = await router.dispatch(
+        "save_client_contact",
+        {"name": "Клиент", "contact": "+7 916 555-12-34"},
+        "s-contact-name",
+    )
+    assert "error" not in first
+
+    second = await router.dispatch(
+        "save_client_contact",
+        {"name": "Иван", "contact": "[PHONE_REDACTED]"},
+        "s-contact-name",
+    )
+
+    assert "error" not in second
+    row = conn.execute(
+        "SELECT client_name, client_contact FROM sessions WHERE session_id = ?",
+        ("s-contact-name",),
+    ).fetchone()
+    assert row["client_name"] == "Иван"
+    assert re.sub(r"\D", "", row["client_contact"]) == "79165551234"
+
+
 async def test_save_client_contact_result_is_masked(
     router: ToolRouter,
 ) -> None:
@@ -521,7 +582,9 @@ async def test_save_client_contact_result_is_masked(
     assert "79001234567" not in payload
 
 
-@pytest.mark.parametrize("contact", ["абракадабра", "", "123", "почта@без-точки"])
+@pytest.mark.parametrize(
+    "contact", ["абракадабра", "", "123", "почта@без-точки", "[PHONE_REDACTED]"]
+)
 async def test_save_client_contact_rejects_garbage(
     router: ToolRouter, contact: str
 ) -> None:

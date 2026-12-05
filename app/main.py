@@ -81,7 +81,7 @@ from app.ports import (
 from app.rate_limit import RateLimitMiddleware
 from app.rop_tools import RopToolRouter
 from app.tenants import TenantProfile, TenantRegistry
-from app.tools import ToolRouter
+from app.tools import ToolRouter, extract_contact
 from app.yookassa_rest import YooKassaRestClient
 
 
@@ -331,7 +331,29 @@ def _select_chat_agent(payload: ChatRequest, request: Request) -> tuple[str, Age
                 status_code=400, detail=f"неизвестный тенант {tenant_id!r}"
             )
         dialog.ensure_session(session_id, tenant_id=tenant_id)
+    _capture_contact_from_message(payload.message, session_id, dialog)
     return session_id, runtimes[tenant_id].agent
+
+
+def _capture_contact_from_message(
+    message: str, session_id: str, dialog: SqliteDialogStore
+) -> None:
+    """Сохранить телефон/email, присланный клиентом в чате, до маскирования.
+
+    В LLM реплика клиента уходит с `[PHONE_REDACTED]`: модель физически не
+    может передать номер в `save_client_contact`. Поэтому контакт
+    перехватывается на входе, пока он ещё в открытом виде, и дальше модель
+    только дополняет имя. Уже сохранённый контакт (форма виджета) не
+    перезаписывается.
+    """
+    existing = dialog.get_contact(session_id)
+    if existing is not None and existing[1].strip():
+        return
+    contact = extract_contact(message)
+    if contact is None:
+        return
+    name = existing[0] if existing is not None else ""
+    dialog.set_contact(session_id, name, contact)
 
 
 def _sse_event(event: str, data: dict[str, Any]) -> str:
