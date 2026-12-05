@@ -482,8 +482,8 @@ async def test_contact_note_has_no_pii(
     await loop.chat(SESSION, "Да, оформляйте")
 
     system = " ".join(m["content"] for m in llm.calls[1] if m["role"] == "system")
-    assert "Контакт для чека 54-ФЗ сохранён" in system
-    assert "не переспрашивай" in system
+    assert "Имя и контакт клиента уже сохранены" in system
+    assert "Не проси" in system
     assert "Иван Тестов" not in system
     assert "ivan.probe@example.com" not in system
 

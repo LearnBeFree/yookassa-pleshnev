@@ -92,8 +92,8 @@
       "font:600 12px/20px -apple-system,'Segoe UI',Roboto,'Helvetica Neue'," +
       "Arial,sans-serif;text-align:center;padding:0 5px;box-sizing:border-box;" +
       "display:none}" +
-      "#lumber-widget-frame{position:fixed;right:24px;bottom:96px;width:380px;" +
-      "height:600px;max-height:calc(100vh - 120px);border:none;border-radius:16px;" +
+      "#lumber-widget-frame{position:fixed;right:24px;bottom:96px;width:430px;" +
+      "height:680px;max-height:calc(100vh - 116px);border:none;border-radius:16px;" +
       "background:#fff;box-shadow:0 18px 50px rgba(15,35,70,.26);" +
       "z-index:" +
       Z +
@@ -107,8 +107,12 @@
       "height:100%;max-height:100%;border-radius:0;transform:translateY(0) " +
       "scale(.98);transform-origin:center}" +
       "#lumber-widget-frame.lw-open{transform:translateY(0) scale(1)}" +
+      /* Кнопку-лаунчер на мобиле не прячем: крестика в шапке больше нет,
+       * и это единственный способ закрыть полноэкранный виджет. */
       "#lumber-widget-btn{right:16px;bottom:16px}" +
-      "#lumber-widget-frame.lw-open~#lumber-widget-btn{display:none}}";
+      "#lumber-widget-frame.lw-open~#lumber-widget-btn{z-index:" +
+      (Z + 1) +
+      "}}";
     (document.head || document.documentElement).appendChild(style);
   }
 

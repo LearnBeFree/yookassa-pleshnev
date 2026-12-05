@@ -45,8 +45,10 @@
   var checkoutBtn = document.getElementById("checkout-btn");
   var tabChat = document.getElementById("tab-chat");
   var tabCart = document.getElementById("tab-cart");
+  var tabOrder = document.getElementById("tab-order");
   var panelChat = document.getElementById("panel-chat");
   var panelCart = document.getElementById("panel-cart");
+  var panelOrder = document.getElementById("panel-order");
   var inputEl = document.getElementById("input");
   var composer = document.getElementById("composer");
   var sendBtn = document.getElementById("send-btn");
@@ -59,12 +61,9 @@
   var contactSavedEl = document.getElementById("contact-saved");
   var newDialogBtn = document.getElementById("new-dialog");
   var brandEl = document.getElementById("widget-brand");
-  var taglineEl = document.getElementById("widget-tagline");
   var escalateBtn = document.getElementById("escalate-btn");
   var paymentModeEl = document.getElementById("payment-mode");
   var deliveryModeEl = document.getElementById("delivery-mode");
-  var depositHintEl = document.getElementById("deposit-hint");
-  var deliveryHintEl = document.getElementById("delivery-hint");
   var cartReservationEl = document.getElementById("cart-reservation");
 
   var state = {
@@ -92,6 +91,13 @@
      * нарисованной кнопки после смены заказа карточки. */
     confirmationSignature: "",
     renderedConfirmationSignature: "",
+    /* Подпись ссылок на оплату в карточке заказа: при появлении новой
+     * ссылки виджет сам открывает вкладку «Заказ». */
+    orderPaySignature: "",
+    /* Первый /state — восстановление уже существующего заказа, а не новый
+     * платёж: на нём вкладку не переключаем, иначе каждое открытие виджета
+     * приземляется на «Заказ». */
+    orderHydrated: false,
     activeTab: "chat",
     /* Активный тенант и его публичный профиль из /api/tenants. Названия не
      * хардкодим: бренд, депозит и зоны приходят из API. */
@@ -422,26 +428,13 @@
     if (!tenant) {
       return;
     }
-    var brand = String(tenant.display_name || tenant.brand_name || "");
-    /* Бренд виджета — «Овернайт»; название магазина уходит в подпись. */
+    /* Бренд виджета — «Овернайт». Название магазина и слоган в шапке
+     * не показываем: шапка держит только имя продавца и действия. */
     if (brandEl && !brandEl.textContent) {
       brandEl.textContent = "Овернайт";
     }
-    if (taglineEl) {
-      var parts = [];
-      if (brand) {
-        parts.push(brand);
-      }
-      if (tenant.tagline) {
-        parts.push(String(tenant.tagline));
-      }
-      taglineEl.textContent = parts.join(" — ") || "ИИ-продавец 24/7";
-    }
     if (document.documentElement && document.documentElement.dataset) {
       document.documentElement.dataset.tenant = tenant.tenant_id || "lumber";
-    }
-    if (depositHintEl) {
-      depositHintEl.textContent = depositTermsText(tenant);
     }
   }
 
@@ -651,8 +644,21 @@
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
+  function botName() {
+    return brandEl && brandEl.textContent ? brandEl.textContent : "Овернайт";
+  }
+
+  /* Подпись автора — только над сообщениями бота: клиент видит, от кого
+   * реплика, не открывая шапку. */
+  function authorNode() {
+    return el("div", "msg-author", botName());
+  }
+
   function makeBubble(role, text) {
     var wrap = el("div", "msg msg-" + role);
+    if (role === "assistant") {
+      wrap.appendChild(authorNode());
+    }
     var bubble = el("div", "msg-bubble");
     renderRichText(bubble, text);
     wrap.appendChild(bubble);
@@ -662,8 +668,13 @@
   function appendTyping() {
     var wrap = el("div", "msg msg-assistant typing");
     var bubble = el("div", "msg-bubble");
-    var dots = el("span", "typing-dots", "печатает");
+    /* Три точки фиксированной ширины: облачко не «дышит» при анимации. */
+    var dots = el("span", "typing-dots");
+    dots.appendChild(el("span", "typing-dot"));
+    dots.appendChild(el("span", "typing-dot"));
+    dots.appendChild(el("span", "typing-dot"));
     bubble.appendChild(dots);
+    wrap.appendChild(authorNode());
     wrap.appendChild(bubble);
     messagesEl.appendChild(wrap);
     scrollToBottom();
@@ -676,7 +687,7 @@
     if (!node || !text) {
       return;
     }
-    var bubble = node.firstChild;
+    var bubble = node.querySelector(".msg-bubble");
     if (!bubble) {
       return;
     }
@@ -1139,10 +1150,19 @@
     if (!order) {
       orderCardEl.classList.add("is-hidden");
       orderCardEl.textContent = "";
+      if (tabOrder) {
+        tabOrder.classList.add("is-hidden");
+      }
+      if (state.activeTab === "order") {
+        switchTab("chat", false);
+      }
       return;
     }
     orderCardEl.classList.remove("is-hidden");
     orderCardEl.textContent = "";
+    if (tabOrder) {
+      tabOrder.classList.remove("is-hidden");
+    }
 
     var headline = el("div", "order-line");
     headline.appendChild(el("span", "order-label", "Заказ " + shortId(order.order_id)));
@@ -1447,25 +1467,7 @@
       }
     }
 
-    if (depositHintEl) {
-      depositHintEl.textContent = depositTermsText(tenant);
     }
-    if (deliveryHintEl) {
-      if (prefs.delivery_mode === "delivery" && prefs.delivery_estimate_rub > 0) {
-        var zone = findZone(tenant, prefs.delivery_zone);
-        deliveryHintEl.textContent =
-          "Ориентир доставки" +
-          (zone ? " (" + String(zone.name) + ")" : "") +
-          ": " +
-          wholeMoneyFmt.format(prefs.delivery_estimate_rub) +
-          " ₽";
-      } else if (prefs.delivery_mode === "pickup") {
-        deliveryHintEl.textContent = "Самовывоз со склада — бесплатно";
-      } else {
-        deliveryHintEl.textContent = "";
-      }
-    }
-  }
 
   function setCartPrefs(changes) {
     if (!state.sessionId) {
@@ -1682,19 +1684,6 @@
 
   /* --- контакт -------------------------------------------------------- */
 
-  function ensureContactHint() {
-    if (!contactForm) {
-      return;
-    }
-    var hint = document.getElementById("contact-required-hint");
-    if (!hint) {
-      hint = el("div", "contact-note", "Укажите контакт (нужен для чека 54-ФЗ)");
-      hint.id = "contact-required-hint";
-      contactForm.insertBefore(hint, contactForm.firstChild);
-    }
-    hint.classList.remove("is-hidden");
-  }
-
   function renderContactState() {
     if (!contactSavedEl) {
       return;
@@ -1702,13 +1691,9 @@
     var hasContact = !!(state.clientName || state.clientContact);
     if (hasContact) {
       contactSavedEl.textContent = "";
-      var chip = el(
-        "span",
-        "contact-chip",
-        "Контакт сохранён" +
-          (state.clientName ? ": " + state.clientName : "") +
-          (state.clientContact ? " · " + state.clientContact : "")
-      );
+      /* Без имени и телефона: подтверждение сохранения есть, PII на экране
+       * в свёрнутом блоке не висит. */
+      var chip = el("span", "contact-chip", "Контакт сохранён");
       contactSavedEl.appendChild(chip);
       contactSavedEl.classList.remove("is-hidden");
       if (contactToggle) {
@@ -1728,7 +1713,6 @@
       if (state.requireContact && !state.contactRequiredHandled) {
         state.contactRequiredHandled = true;
         contactForm.classList.remove("is-hidden");
-        ensureContactHint();
       }
     }
   }
@@ -2285,6 +2269,21 @@
       state.ordersJson = nextOrdersJson;
       renderOrderCard();
     }
+    /* Новая ссылка на оплату (первый заказ или доплата) — показываем её
+     * на отдельной вкладке «Заказ», чтобы окно оплаты не спорило с чатом. */
+    var orderPaySignature = state.confirmationUrls.join("|");
+    if (orderPaySignature && orderPaySignature !== state.orderPaySignature) {
+      state.orderPaySignature = orderPaySignature;
+      /* Первый снимок состояния — это восстановление уже созданного
+       * заказа; авто-переход нужен только когда ссылка появилась в ходе
+       * текущего диалога. */
+      if (state.orderHydrated) {
+        switchTab("order", false);
+      }
+    } else if (!orderPaySignature) {
+      state.orderPaySignature = "";
+    }
+    state.orderHydrated = true;
     renderCartReservation();
 
     state.clientName = data.client_name ? String(data.client_name) : "";
@@ -2337,16 +2336,27 @@
   /* --- вкладки -------------------------------------------------------- */
 
   function switchTab(name, focusComposer) {
+    if (!tabOrder || tabOrder.classList.contains("is-hidden")) {
+      if (name === "order") {
+        name = "chat";
+      }
+    }
     state.activeTab = name;
-    var isChat = name === "chat";
     var shouldFocus = focusComposer === undefined ? true : focusComposer;
-    tabChat.classList.toggle("is-active", isChat);
-    tabCart.classList.toggle("is-active", !isChat);
-    tabChat.setAttribute("aria-selected", isChat ? "true" : "false");
-    tabCart.setAttribute("aria-selected", isChat ? "false" : "true");
-    panelChat.classList.toggle("is-hidden", !isChat);
-    panelCart.classList.toggle("is-hidden", isChat);
-    if (isChat && shouldFocus) {
+    [
+      { name: "chat", tab: tabChat, panel: panelChat },
+      { name: "cart", tab: tabCart, panel: panelCart },
+      { name: "order", tab: tabOrder, panel: panelOrder },
+    ].forEach(function (item) {
+      if (!item.tab || !item.panel) {
+        return;
+      }
+      var isActive = item.name === name;
+      item.tab.classList.toggle("is-active", isActive);
+      item.tab.setAttribute("aria-selected", isActive ? "true" : "false");
+      item.panel.classList.toggle("is-hidden", !isActive);
+    });
+    if (name === "chat" && shouldFocus) {
       setTimeout(function () {
         inputEl.focus();
       }, 0);
@@ -2395,6 +2405,7 @@
     state.confirmationUrls = [];
     state.confirmationSignature = "";
     state.renderedConfirmationSignature = "";
+    state.orderPaySignature = "";
     notifyUnread();
 
     messagesEl.textContent = "";
@@ -2420,6 +2431,9 @@
 
     orderCardEl.classList.add("is-hidden");
     orderCardEl.textContent = "";
+    if (tabOrder) {
+      tabOrder.classList.add("is-hidden");
+    }
     state.clientName = "";
     state.clientContact = "";
     state.contactRequiredHandled = false;
@@ -2469,6 +2483,11 @@
   tabCart.addEventListener("click", function () {
     switchTab("cart");
   });
+  if (tabOrder) {
+    tabOrder.addEventListener("click", function () {
+      switchTab("order");
+    });
+  }
 
   checkoutBtn.addEventListener("click", function () {
     switchTab("chat");
@@ -2492,9 +2511,6 @@
   if (escalateBtn) {
     escalateBtn.addEventListener("click", escalateToManager);
   }
-  document.getElementById("close-btn").addEventListener("click", function () {
-    postToHost("close");
-  });
 
   window.addEventListener("message", function (event) {
     if (!isTrustedHostOrigin(event.origin)) {

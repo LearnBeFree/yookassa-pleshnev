@@ -453,16 +453,13 @@ function renderKpis(dashboard) {
   const data = dashboard || {};
   const funnel = data.funnel || {};
   const stats = data.call_stats || {};
-  const byChannel = funnel.by_channel || {};
-  const conversion = funnel.conversion || {};
   const errors = errorCount(stats.by_status);
   const fallbacks = Number(stats.fallback_used) || 0;
 
+  /* Диалоги/корзина/заказы/оплачено живут только в воронке — не дублируем
+   * их отдельными плитками сверху. Здесь остаются показатели, которых в
+   * воронке нет. */
   const cards = [
-    { label: "Диалоги", value: num(funnel.dialogs), sub: `виджет: ${num(byChannel.widget)}` },
-    { label: "С корзиной", value: num(funnel.with_cart), sub: `конверсия ${pct(conversion.dialog_to_cart)}` },
-    { label: "Заказы", value: num(funnel.orders), sub: `конверсия ${pct(conversion.dialog_to_order)}` },
-    { label: "Оплачено", value: `${num(funnel.paid_orders)} шт`, sub: money(funnel.paid_total_rub) },
     { label: "Ждут оплаты", value: num(funnel.pending_orders), sub: "в ожидании оплаты" },
     {
       label: "Депозиты",
@@ -513,11 +510,22 @@ function renderKpis(dashboard) {
 function renderFunnel(funnel) {
   const data = funnel || {};
   const conversion = data.conversion || {};
+  const byChannel = data.by_channel || {};
   const steps = [
-    { label: "Диалоги", value: Number(data.dialogs) || 0, conv: null },
+    {
+      label: "Диалоги",
+      value: Number(data.dialogs) || 0,
+      conv: null,
+      note: `виджет: ${num(byChannel.widget)}`,
+    },
     { label: "Корзина", value: Number(data.with_cart) || 0, conv: conversion.dialog_to_cart },
     { label: "Заказы", value: Number(data.orders) || 0, conv: conversion.dialog_to_order },
-    { label: "Оплачено", value: Number(data.paid_orders) || 0, conv: conversion.order_to_paid },
+    {
+      label: "Оплачено",
+      value: Number(data.paid_orders) || 0,
+      conv: conversion.order_to_paid,
+      note: money(data.paid_total_rub),
+    },
   ];
   const base = Math.max(...steps.map((step) => step.value), 1);
 
@@ -536,6 +544,9 @@ function renderFunnel(funnel) {
       el("div", { className: "funnel-step" }, [
         el("div", { className: "funnel-step-label", text: step.label }),
         el("div", { className: "funnel-step-value", text: num(step.value) }),
+        step.note
+          ? el("div", { className: "funnel-step-note", text: step.note })
+          : null,
         el("div", { className: "funnel-track" }, [
           el("div", { className: "funnel-fill", attrs: { style: `width:${width}%` } }),
         ]),
@@ -568,31 +579,34 @@ function metricNode(label, value) {
   ]);
 }
 
+/* Бейдж состояния — в шапке карточки, рядом со временем обновления. */
+function renderMoyskladStatus(data) {
+  if (!els.msStatus) return;
+  if (!data) {
+    els.msStatus.textContent = "";
+    els.msStatus.className = "status-pill hidden";
+    return;
+  }
+  let statusText = "Состояние неизвестно";
+  let statusClass = "";
+  if (!data.configured) {
+    statusText = "Не подключён";
+  } else if (data.healthy === true) {
+    statusText = "Подключён";
+    statusClass = "status-paid";
+  } else if (data.healthy === false) {
+    statusText = "Недоступен";
+    statusClass = "status-failed";
+  }
+  els.msStatus.textContent = statusText;
+  els.msStatus.className = `status-pill ${statusClass}`.trim();
+}
+
 /* Единое представление статуса МойСклад — и для карточки, и для ответа агента. */
 function buildMoyskladView(data) {
   const source = data || {};
   const nodes = [];
-  let statusText = "Состояние неизвестно";
-  let statusClass = "";
-  if (!source.configured) {
-    statusText = "МойСклад не подключён";
-  } else if (source.healthy === true) {
-    statusText = "Подключён";
-    statusClass = "status-paid";
-  } else if (source.healthy === false) {
-    statusText = "Недоступен";
-    statusClass = "status-failed";
-  }
-  nodes.push(
-    el("div", { className: "ms-status-line" }, [
-      el("span", { className: `status-pill ${statusClass}`.trim(), text: statusText }),
-      el("span", {
-        className: "muted small",
-        text: source.configured ? "интеграция настроена" : "нет MS_API_KEY",
-      }),
-    ])
-  );
-  if (source.message && source.message !== statusText) {
+  if (source.message && source.healthy !== true) {
     nodes.push(el("p", { className: "muted small", text: String(source.message) }));
   }
 
@@ -636,6 +650,7 @@ function renderMoysklad() {
   } else {
     els.msBody.replaceChildren(...buildMoyskladView(state.msStatus));
   }
+  renderMoyskladStatus(state.msError ? null : state.msStatus);
   if (els.msTs) {
     els.msTs.textContent = state.msStatus ? `обновлено ${fmtTime(new Date().toISOString())}` : "";
   }
@@ -665,132 +680,54 @@ async function loadMoyskladStatus(silent) {
   }
 }
 
-const QUICK_PROMPTS = {
-  reconcile: "Сверь оплаты с ЮKassa за последние 24 часа.",
-  ms: "Покажи статус МойСклад.",
-};
-const QUICK_TOOLS = { reconcile: "reconcile_night_finance", ms: "get_moysklad_status" };
-
-function renderQuickFallback(response) {
-  const nodes = [];
-  if (response.degraded) {
-    nodes.push(
-      el("div", {
-        className: "quick-banner warn",
-        text: "Агент ответил деградированно: часть данных могла не загрузиться.",
-      })
-    );
-  }
-  nodes.push(
-    el("div", {
-      className: "quick-summary",
-      text: String(response.content || "Агент не вернул структурированных данных."),
-    })
-  );
-  els.quickResult.replaceChildren(...nodes);
-}
-
-function renderReconcileResult(result, response) {
-  const nodes = [];
-  const recon = result.reconciliation || {};
-  const totals = recon.totals || {};
-  const paymentsError = result.payments_error;
-  if (paymentsError || recon.payments_available === false) {
-    nodes.push(
-      el("div", {
-        className: "quick-banner warn",
-        text: `Сверка недоступна: ${paymentsError || "платёжный сервис не отдал список платежей"}`,
-      })
-    );
-  } else {
-    const matched = Array.isArray(recon.matched) ? recon.matched.length : 0;
-    const withoutPayment = Array.isArray(recon.local_without_payment)
-      ? recon.local_without_payment.length
-      : 0;
-    const unlinked = Array.isArray(recon.unlinked_payments)
-      ? recon.unlinked_payments.length
-      : 0;
-    const missingInList = Array.isArray(recon.payment_missing_in_list)
-      ? recon.payment_missing_in_list.length
-      : 0;
-    if (missingInList > 0) {
-      // Локальные платежи не нашлись в списке MCP — это не «сверено»:
-      // честно предупреждаем, а не красим баннер в зелёный.
-      nodes.push(
-        el("div", {
-          className: "quick-banner warn",
-          text: `${num(missingInList)} платежей не найдено в списке MCP`,
-        })
+/* Компактная сводка по структурированному результату инструмента — прямо
+ * в чат, без отдельной панели быстрых действий. */
+function appendStructuredSummary(response) {
+  const trace = response && Array.isArray(response.tool_trace) ? response.tool_trace : [];
+  const reconEntry = trace.find((item) => item && item.tool === "reconcile_night_finance");
+  if (reconEntry && reconEntry.result && !reconEntry.result.error) {
+    const result = reconEntry.result;
+    const recon = result.reconciliation || {};
+    const totals = recon.totals || {};
+    if (result.payments_error || recon.payments_available === false) {
+      chatBubble(
+        "system",
+        `Сверка недоступна: ${
+          result.payments_error || "платёжный сервис не отдал список платежей"
+        }`
       );
     } else {
-      nodes.push(
-        el("div", {
-          className: "quick-banner ok",
-          text: `Платежи сверены: совпало ${num(matched)}, без платежа ${num(
-            withoutPayment
-          )}, платежей без заказа ${num(unlinked)}.`,
-        })
+      const matched = Array.isArray(recon.matched) ? recon.matched.length : 0;
+      const withoutPayment = Array.isArray(recon.local_without_payment)
+        ? recon.local_without_payment.length
+        : 0;
+      const unlinked = Array.isArray(recon.unlinked_payments)
+        ? recon.unlinked_payments.length
+        : 0;
+      const reserves = totals.active_reservations || {};
+      chatBubble(
+        "system",
+        `Сверено: совпало ${num(matched)}, без платежа ${num(withoutPayment)}, ` +
+          `платежей без заказа ${num(unlinked)} · депозиты ${money(
+            totals.deposits_received_rub
+          )} · остаток ${money(totals.remaining_due_rub)} · резервы ${num(
+            reserves.count || 0
+          )} (${num(reserves.pieces || 0)} шт)`
       );
     }
-    const reserves = totals.active_reservations || {};
-    nodes.push(
-      el("div", { className: "quick-totals" }, [
-        metricNode("Депозиты получено", money(totals.deposits_received_rub)),
-        metricNode("Остаток к оплате", money(totals.remaining_due_rub)),
-        metricNode(
-          "Активные резервы",
-          `${num(reserves.count || 0)} · ${num(reserves.pieces || 0)} шт`
-        ),
-      ])
+  }
+  const msEntry = trace.find((item) => item && item.tool === "get_moysklad_status");
+  if (msEntry && msEntry.result && !msEntry.result.error) {
+    const status = msEntry.result;
+    const stateText = !status.configured
+      ? "не подключён"
+      : status.healthy
+        ? "подключён"
+        : "недоступен";
+    chatBubble(
+      "system",
+      `МойСклад: ${stateText} · активных резервов ${num(status.active_reservations || 0)}`
     );
-  }
-  if (result.summary) {
-    nodes.push(el("div", { className: "quick-summary", text: String(result.summary) }));
-  }
-  if (!paymentsError && response && response.content) {
-    nodes.push(el("div", { className: "quick-summary muted", text: String(response.content) }));
-  }
-  els.quickResult.replaceChildren(...nodes);
-}
-
-function renderMoyskladQuickResult(result, response) {
-  const nodes = buildMoyskladView(result);
-  if (response && response.content) {
-    nodes.push(el("div", { className: "quick-summary muted", text: String(response.content) }));
-  }
-  els.quickResult.replaceChildren(...nodes);
-}
-
-async function runQuickCommand(kind) {
-  if (state.chatBusy) {
-    toast("Агент ещё обрабатывает предыдущий запрос", "info");
-    return;
-  }
-  const button = kind === "reconcile" ? els.quickReconcile : els.quickMsStatus;
-  if (button) button.disabled = true;
-  els.quickResult.replaceChildren(
-    el("p", { className: "muted small", text: "Запрашиваю у РОП-агента…" })
-  );
-  try {
-    const response = await sendChat(QUICK_PROMPTS[kind]);
-    if (!response) {
-      if (!state.chatBusy) {
-        els.quickResult.replaceChildren(
-          el("p", { className: "muted small", text: "Агент не ответил — попробуйте ещё раз." })
-        );
-      }
-      return;
-    }
-    const trace = Array.isArray(response.tool_trace) ? response.tool_trace : [];
-    const entry = trace.find((item) => item && item.tool === QUICK_TOOLS[kind]);
-    if (!entry || !entry.result || entry.result.error) {
-      renderQuickFallback(response);
-      return;
-    }
-    if (kind === "reconcile") renderReconcileResult(entry.result, response);
-    else renderMoyskladQuickResult(entry.result, response);
-  } finally {
-    if (button) button.disabled = false;
   }
 }
 
@@ -957,7 +894,7 @@ function renderTenantNotes() {
   const msCard = $(".ms-card");
   const msNote = ensureTenantNote(msCard);
   if (msNote) msNote.textContent = note;
-  const chatCard = $("#panel-chat .chat-card");
+  const chatCard = $("#chat-log") ? $("#chat-log").closest(".chat-card") : null;
   const chatNote = ensureTenantNote(chatCard);
   if (chatNote) chatNote.textContent = note;
 }
@@ -1712,11 +1649,29 @@ function renderSessionDetail(detail) {
   );
 
   const messages = Array.isArray(data.messages) ? data.messages : [];
-  const messageNodes = messages.map((message) => {
+  const messageNodes = messages.filter((message) => {
+    /* Пустой ответ агента — это ход «только с вызовом инструмента»: его
+     * показывает свёрнутый блок ниже, отдельный пустой пузырь не нужен. */
+    return !(
+      message.role !== "user" &&
+      message.role !== "tool" &&
+      !String(message.content || "").trim()
+    );
+  }).map((message) => {
     const role = message.role === "user" ? "user" : message.role === "assistant" ? "assistant" : "tool";
+    if (role === "tool") {
+      /* Вызов инструмента и его результат — технический шум: по умолчанию
+       * свёрнут, раскрывается по клику. */
+      const details = el("details", { className: "message tool tool-details" });
+      details.appendChild(el("summary", { text: "Вызов инструмента" }));
+      details.appendChild(el("div", { className: "tool-body", text: dash(message.content) }));
+      return details;
+    }
+    const body = el("div", { className: "msg-body" });
+    appendChatText(body, dash(message.content));
     return el("div", { className: `message ${role}` }, [
       el("div", { className: "msg-role", text: ROLE_LABELS[message.role] || dash(message.role) }),
-      el("div", { text: dash(message.content) }),
+      body,
     ]);
   });
   nodes.push(
@@ -1778,9 +1733,36 @@ function renderSessionDetail(detail) {
 
 /* ---------- chat ---------- */
 
+/* Лёгкая разметка ответа агента: **жирный**, `код`, маркеры списка и
+ * переносы строк. Только DOM API — текст модели не вставляем как HTML. */
+function appendChatInline(container, text) {
+  String(text == null ? "" : text)
+    .split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+    .forEach((part) => {
+      if (!part) return;
+      const bold = /^\*\*([^*]+)\*\*$/.exec(part);
+      const code = /^`([^`]+)`$/.exec(part);
+      if (bold) container.appendChild(el("strong", { text: bold[1] }));
+      else if (code) container.appendChild(el("code", { text: code[1] }));
+      else container.appendChild(document.createTextNode(part));
+    });
+}
+
+function appendChatText(container, text) {
+  String(text == null ? "" : text)
+    .split("\n")
+    .forEach((line) => {
+      const bullet = /^\s*[-*]\s+/.exec(line);
+      const row = el("div", { className: bullet ? "md-li" : "md-line" });
+      if (bullet) row.appendChild(el("span", { className: "md-bullet", text: "• " }));
+      appendChatInline(row, bullet ? line.replace(/^\s*[-*]\s+/, "") : line);
+      container.appendChild(row);
+    });
+}
+
 function chatBubble(role, text) {
   const node = el("div", { className: `chat-bubble ${role}` });
-  node.textContent = text;
+  appendChatText(node, text);
   els.chatLog.appendChild(node);
   els.chatLog.scrollTop = els.chatLog.scrollHeight;
   return node;
@@ -1861,7 +1843,14 @@ async function sendChat(text) {
     }
     if (staleTenant()) return response;
     chatBubble("assistant", (response && response.content) || "(пустой ответ)");
-    if (response) appendToolTrace(response.tool_trace, response.degraded, response.steps);
+    if (response) {
+      /* Если модель уже пересказала итог в ответе, вторая сводка — шум;
+       * показываем её только когда текста нет. */
+      if (!String(response.content || "").trim()) {
+        appendStructuredSummary(response);
+      }
+      appendToolTrace(response.tool_trace, response.degraded, response.steps);
+    }
   } catch (error) {
     response = null;
     if (staleTenant()) {
@@ -2180,13 +2169,6 @@ function bindEvents() {
     logout("");
   });
 
-  if (els.quickReconcile) {
-    els.quickReconcile.addEventListener("click", () => runQuickCommand("reconcile"));
-  }
-  if (els.quickMsStatus) {
-    els.quickMsStatus.addEventListener("click", () => runQuickCommand("ms"));
-  }
-
   document.querySelectorAll(".toolbar [data-action]").forEach((button) => {
     button.addEventListener("click", async () => {
       const target = button;
@@ -2274,9 +2256,7 @@ function cacheElements() {
   els.kpi = $("#kpi");
   els.msBody = $("#ms-body");
   els.msTs = $("#ms-ts");
-  els.quickReconcile = $("#quick-reconcile");
-  els.quickMsStatus = $("#quick-ms-status");
-  els.quickResult = $("#quick-result");
+  els.msStatus = $("#ms-status");
   els.funnel = $("#funnel");
   els.digestText = $("#digest-text");
   els.digestTs = $("#digest-ts");

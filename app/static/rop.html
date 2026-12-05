@@ -58,22 +58,43 @@
     <div class="banner hidden" id="banner" role="status"></div>
 
     <main class="layout">
+      <div class="section-head">
+        <h2>Обзор</h2>
+        <span class="muted small">воронка за сутки и РОП-агент по фактическим данным</span>
+      </div>
+
       <section class="kpi-row" id="kpi" aria-label="Ключевые показатели"></section>
 
-      <section class="ops-row" aria-label="Интеграции и быстрые действия">
+      <section class="ops-row" aria-label="Склад и РОП-агент">
         <div class="card ms-card">
-          <div class="card-head"><h2>МойСклад</h2><span class="muted small" id="ms-ts"></span></div>
+          <div class="card-head">
+            <h2>МойСклад</h2>
+            <div class="card-head-side">
+              <span class="muted small" id="ms-ts"></span>
+              <span class="status-pill hidden" id="ms-status"></span>
+            </div>
+          </div>
           <div class="ms-body" id="ms-body"><p class="muted">Загрузка…</p></div>
         </div>
-        <div class="card quick-card">
-          <div class="card-head"><h2>Быстрые действия РОП-агента</h2></div>
-          <div class="quick-actions">
-            <button class="btn" type="button" id="quick-reconcile">Сверка с ЮKassa</button>
-            <button class="btn" type="button" id="quick-ms-status">Статус МойСклад</button>
+
+        <div class="card chat-card">
+          <div class="card-head">
+            <h2>Чат РОП-агента</h2>
+            <span class="muted small">только чтение · вопросы по данным</span>
           </div>
-          <div class="quick-result" id="quick-result">
-            <p class="muted small">Нажмите кнопку — ответ придёт от РОП-агента по фактическим данным.</p>
+          <div class="chat-log" id="chat-log"></div>
+          <div class="chips" id="chat-chips">
+            <button class="chip" type="button">Сверь оплаты с ЮKassa</button>
+            <button class="chip" type="button">Статус МойСклад</button>
+            <button class="chip" type="button">Что накопалось за ночь?</button>
+            <button class="chip" type="button">Кто не оплатил?</button>
+            <button class="chip" type="button">Покажи платежи в ЮKassa</button>
           </div>
+          <form class="chat-form" id="chat-form">
+            <textarea class="input chat-input" id="chat-input" rows="2" placeholder="Спросите про воронку, оплаты, заявки…" autocomplete="off"></textarea>
+            <button class="btn btn-primary" type="submit" id="chat-send">Отправить</button>
+          </form>
+          <div class="chat-wait hidden" id="chat-wait">Агент обрабатывает запрос…</div>
         </div>
       </section>
 
@@ -88,12 +109,16 @@
         </div>
       </section>
 
+      <div class="section-head">
+        <h2>Операции</h2>
+        <span class="muted small">заявки · эскалации · оплаты · диалоги · логи</span>
+      </div>
+
       <nav class="tabs" id="tabs" aria-label="Разделы дашборда">
         <button class="tab active" type="button" data-tab="requests">Заявки <span class="badge hidden" id="tab-requests-badge"></span></button>
         <button class="tab" type="button" data-tab="escalations">Эскалации <span class="badge hidden" id="tab-escalations-badge"></span></button>
         <button class="tab" type="button" data-tab="unpaid">Неоплаченные и очередь</button>
         <button class="tab" type="button" data-tab="dialogs">Диалоги</button>
-        <button class="tab" type="button" data-tab="chat">Чат РОПа</button>
         <button class="tab" type="button" data-tab="logs">Логи внешних вызовов</button>
       </nav>
 
@@ -159,25 +184,6 @@
           <div class="card session-detail-card">
             <div id="session-detail" class="session-detail"><p class="muted">Выберите диалог слева.</p></div>
           </div>
-        </div>
-      </section>
-
-      <section class="panel" id="panel-chat" data-panel="chat">
-        <div class="card chat-card">
-          <div class="card-head"><h2>Чат с РОП-агентом</h2><span class="muted">только чтение · вопросы по данным</span></div>
-          <div class="chat-log" id="chat-log"></div>
-          <div class="chips" id="chat-chips">
-            <button class="chip" type="button">Что накопалось за ночь?</button>
-            <button class="chip" type="button">Кто не оплатил?</button>
-            <button class="chip" type="button">Покажи платежи в ЮKassa</button>
-            <button class="chip" type="button">Сверь оплаты с ЮKassa</button>
-            <button class="chip" type="button">Статус МойСклад</button>
-          </div>
-          <form class="chat-form" id="chat-form">
-            <textarea class="input chat-input" id="chat-input" rows="2" placeholder="Спросите про воронку, оплаты, заявки…" autocomplete="off"></textarea>
-            <button class="btn btn-primary" type="submit" id="chat-send">Отправить</button>
-          </form>
-          <div class="chat-wait hidden" id="chat-wait">Агент обрабатывает запрос…</div>
         </div>
       </section>
 

@@ -12,9 +12,6 @@
       <header class="header">
         <div class="header-text">
           <div class="header-title" id="widget-brand">Овернайт</div>
-          <div class="header-sub" id="widget-tagline">
-            ИИ-продавец 24/7 — посчитаю, оформлю оплату, передам менеджеру
-          </div>
         </div>
         <div class="header-actions">
           <button type="button" class="icon-btn" id="escalate-btn" title="Передать диалог менеджеру">
@@ -23,23 +20,23 @@
           <button type="button" class="icon-btn" id="new-dialog" title="Новый диалог">
             Новый диалог
           </button>
-          <button type="button" class="icon-btn close-btn" id="close-btn" title="Закрыть" aria-label="Закрыть">
-            ×
-          </button>
         </div>
       </header>
 
       <nav class="tabs" role="tablist">
-        <button type="button" class="tab is-active" id="tab-chat" role="tab" aria-selected="true">
+        <button type="button" class="tab is-active" id="tab-chat" role="tab" aria-selected="true" aria-controls="panel-chat">
           Чат
         </button>
-        <button type="button" class="tab" id="tab-cart" role="tab" aria-selected="false">
+        <button type="button" class="tab" id="tab-cart" role="tab" aria-selected="false" aria-controls="panel-cart">
           Корзина · 0 · 0,00 ₽
+        </button>
+        <button type="button" class="tab is-hidden" id="tab-order" role="tab" aria-selected="false" aria-controls="panel-order">
+          Заказ
         </button>
       </nav>
 
       <main class="body">
-        <section class="panel panel-chat" id="panel-chat" role="tabpanel">
+        <section class="panel panel-chat" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
           <div class="messages" id="messages" aria-live="polite">
             <div class="empty-hint" id="empty-hint">
               Здравствуйте! Опишите задачу — подберу материалы, посчитаю и оформлю оплату.
@@ -51,8 +48,6 @@
             </div>
           </div>
 
-          <div class="order-card is-hidden" id="order-card"></div>
-
           <div class="contact" id="contact">
             <div class="contact-saved is-hidden" id="contact-saved"></div>
             <button type="button" class="contact-toggle" id="contact-toggle">
@@ -62,7 +57,6 @@
               <input type="text" id="contact-name" placeholder="Имя" autocomplete="name" />
               <input type="text" id="contact-value" placeholder="Телефон или email" autocomplete="tel" />
               <button type="submit" class="save-btn" id="contact-save">Сохранить</button>
-              <div class="contact-note">Демо: укажите вымышленные данные</div>
             </form>
           </div>
 
@@ -81,17 +75,15 @@
           </form>
         </section>
 
-        <section class="panel panel-cart is-hidden" id="panel-cart" role="tabpanel">
+        <section class="panel panel-cart is-hidden" id="panel-cart" role="tabpanel" aria-labelledby="tab-cart">
           <div class="order-prefs" id="order-prefs">
             <div class="pref-group">
               <div class="pref-label">Оплата</div>
               <div class="seg" id="payment-mode"></div>
-              <div class="pref-hint" id="deposit-hint"></div>
             </div>
             <div class="pref-group">
               <div class="pref-label">Доставка</div>
               <div class="seg seg-wrap" id="delivery-mode"></div>
-              <div class="pref-hint" id="delivery-hint"></div>
             </div>
           </div>
           <div class="cart-reservation is-hidden" id="cart-reservation"></div>
@@ -105,6 +97,10 @@
               Оформить оплату
             </button>
           </div>
+        </section>
+
+        <section class="panel panel-order is-hidden" id="panel-order" role="tabpanel" aria-labelledby="tab-order">
+          <div class="order-card is-hidden" id="order-card"></div>
         </section>
       </main>
 

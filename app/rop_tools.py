@@ -37,6 +37,17 @@ DEFAULT_SINCE_HOURS = 24.0
 DEFAULT_REFUND_LIMIT = 20
 
 
+def _mcp_iso(value: datetime) -> str:
+    """ISO-8601 в формате, который принимает MCP ЮKassa.
+
+    MCP отклоняет микросекунды и смещение ``+00:00`` («unparsed text found
+    at index 23»), поэтому на провод уходит ровно миллисекунды и ``Z``.
+    """
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
 def _reconciliation_summary(
     reconciliation: dict[str, Any], payments_error: str | None
 ) -> str:
@@ -344,9 +355,7 @@ class RopToolRouter:
                 # Окно сверки передаётся в сам MCP-запрос: иначе список платежей
                 # ограничен последними N, и платёж старше окна ложно попадал бы
                 # в `payment_missing_in_list` только потому, что не влез в лимит.
-                since_iso = (
-                    datetime.now(UTC) - timedelta(hours=since_hours)
-                ).isoformat()
+                since_iso = _mcp_iso(datetime.now(UTC) - timedelta(hours=since_hours))
                 listing = await self._mcp.get_payments(
                     limit=MAX_PAYMENTS_LIMIT, created_at_gte=since_iso
                 )
@@ -459,7 +468,15 @@ class RopToolRouter:
         created_at_gte = _optional_str(arguments.get("created_at_gte"))
         filters: dict[str, Any] = {}
         if created_at_gte is not None:
-            filters["created_at_gte"] = created_at_gte
+            # Дату может прислать LLM в свободном ISO-виде: нормализуем, иначе
+            # MCP отклонит окно так же, как отклонял микросекунды в сверке.
+            try:
+                parsed = datetime.fromisoformat(created_at_gte.replace("Z", "+00:00"))
+            except ValueError:
+                parsed = None
+            filters["created_at_gte"] = (
+                _mcp_iso(parsed) if parsed is not None else created_at_gte
+            )
         listing = await self._mcp.get_payments(status=status, limit=limit, **filters)
         return {**listing, "source": "mcp"}
 

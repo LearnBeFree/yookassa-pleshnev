@@ -577,8 +577,36 @@ async def test_reconcile_passes_created_at_window_and_missing_list(
 
     assert fake.calls, "get_payments должен быть вызван"
     assert "created_at_gte" in fake.calls[0]
+    # MCP отвергает микросекунды и смещение +00:00: формат должен быть
+    # ISO 8601 с миллисекундами и Z.
+    window = fake.calls[0]["created_at_gte"]
+    assert window.endswith("Z")
+    assert "." in window
+    assert "+" not in window
+    assert len(window) == len("2026-12-05T00:00:00.000Z")
     reconciliation = result["reconciliation"]
     assert reconciliation["payment_missing_in_list"] == ["pay-absent"]
+
+
+async def test_get_payments_normalizes_llm_iso_window(
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService, settings: Settings
+) -> None:
+    """Дата, присланная моделью, уходит в MCP в формате ммм+Z, а не isoformat()."""
+    fake = FakeMcp()
+    mcp = _make_mcp(settings, conn, fake)
+    router = _router(conn, catalog, carts, mcp=mcp)
+    try:
+        await router.dispatch(
+            "get_yookassa_payments",
+            {"created_at_gte": "2026-12-05T00:00:00.123456+00:00"},
+            SESSION,
+        )
+    finally:
+        await mcp.aclose()
+
+    assert fake.calls, "get_payments должен быть вызван"
+    window = fake.calls[0]["created_at_gte"]
+    assert window == "2026-12-05T00:00:00.000Z"
 
 
 async def test_local_refund_amount_from_audit(

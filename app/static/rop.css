@@ -390,6 +390,29 @@ input, select, textarea { font: inherit; color: inherit; }
 
 .card-head h2 { display: flex; align-items: center; gap: 8px; }
 
+.card-head-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Заголовки разделов страницы: обзор / операции. */
+.section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.section-head h2 {
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
 /* ---------- KPI ---------- */
 
 .kpi-row {
@@ -477,6 +500,15 @@ input, select, textarea { font: inherit; color: inherit; }
   font-size: 22px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+.funnel-step-note {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .funnel-track {
@@ -790,6 +822,41 @@ input, select, textarea { font: inherit; color: inherit; }
 .message.assistant { align-self: flex-end; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 28%, white); }
 .message.tool { align-self: center; background: #f7f7f9; border: 1px dashed var(--line-strong); color: var(--muted); font-family: var(--mono); font-size: 11.5px; max-width: 100%; }
 
+.tool-details summary {
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  user-select: none;
+}
+
+.tool-details .tool-body {
+  margin-top: 6px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Поле + кнопка в одну строку: кнопка справа от инпута. */
+.row-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  margin-bottom: 10px;
+}
+
+.row-inline .input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.row-inline .btn {
+  flex: 0 0 auto;
+}
+
 .msg-role {
   font-size: 10.5px;
   font-weight: 700;
@@ -802,6 +869,10 @@ input, select, textarea { font: inherit; color: inherit; }
 /* ---------- chat ---------- */
 
 .chat-card { display: flex; flex-direction: column; gap: 12px; }
+
+/* Чат живёт в верхнем блоке рядом с МойСклад: ограничиваем высоту, чтобы
+ * он не растягивал всю страницу. */
+.ops-row .chat-log { min-height: 160px; max-height: 320px; }
 
 .chat-log {
   display: flex;
@@ -821,6 +892,18 @@ input, select, textarea { font: inherit; color: inherit; }
   word-break: break-word;
   font-size: 13.5px;
 }
+
+.md-li { position: relative; padding-left: 14px; }
+.md-bullet { position: absolute; left: 2px; top: 0; opacity: 0.75; }
+.chat-bubble code,
+.message code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: rgba(0, 0, 0, 0.06);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.chat-bubble.user code { background: rgba(255, 255, 255, 0.2); }
 
 .chat-bubble.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
 .chat-bubble.assistant { align-self: flex-start; max-width: 88%; background: #f1f4f9; border: 1px solid var(--line); border-bottom-left-radius: 4px; }
