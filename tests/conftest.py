@@ -1,1 +1,46 @@
-"""Общие фикстуры тестов."""
+"""Общие фикстуры тестов: каталог из JSON и позиции."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.catalog import Catalog, LumberItem, PieceGood, Service
+
+CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "catalog.json"
+
+
+@pytest.fixture(scope="session")
+def catalog() -> Catalog:
+    return Catalog.load(CONFIG_PATH)
+
+
+@pytest.fixture(scope="session")
+def deck(catalog: Catalog) -> LumberItem:
+    return catalog.lumber_by_sku("DECK-45-140")
+
+
+@pytest.fixture(scope="session")
+def planed(catalog: Catalog) -> LumberItem:
+    return catalog.lumber_by_sku("PLANED-20-90")
+
+
+@pytest.fixture(scope="session")
+def beam(catalog: Catalog) -> LumberItem:
+    return catalog.lumber_by_sku("BEAM-100-100")
+
+
+@pytest.fixture(scope="session")
+def paint(catalog: Catalog) -> Service:
+    return catalog.service_by_sku("PAINT")
+
+
+@pytest.fixture(scope="session")
+def antiseptic(catalog: Catalog) -> Service:
+    return catalog.service_by_sku("ANTISEPTIC")
+
+
+@pytest.fixture(scope="session")
+def screw(catalog: Catalog) -> PieceGood:
+    return catalog.piece_good_by_sku("SCREW-5-50-100")

@@ -1,0 +1,63 @@
+{
+  "meta": {
+    "synthetic": true,
+    "currency": "RUB",
+    "note": "Синтетический каталог керамогранита и плитки для демо: цены и позиции вымышленные, не коммерческие данные. Второй домен выражен в существующей схеме каталога (lumber/services/piece_goods), чтобы калькулятор работал без изменений кода.",
+    "version": 1
+  },
+  "lumber": [
+    {
+      "sku": "TILE-600-600",
+      "name": "Керамогранит 60×60 см, матовый",
+      "thickness_mm": 10,
+      "width_mm": 600,
+      "lengths_mm": [600],
+      "grade": "матовый",
+      "moisture": "—",
+      "price_rub": 504,
+      "price_unit": "pi"
+    },
+    {
+      "sku": "TILE-600-1200",
+      "name": "Керамогранит 60×120 см, ректификат",
+      "thickness_mm": 10,
+      "width_mm": 600,
+      "lengths_mm": [1200],
+      "grade": "ректификат",
+      "moisture": "—",
+      "price_rub": 1008,
+      "price_unit": "pi"
+    }
+  ],
+  "services": [
+    {
+      "sku": "TILE-CUT",
+      "name": "Резка и запил под 45°",
+      "price_rub": 350,
+      "price_unit": "sq"
+    },
+    {
+      "sku": "TILE-LAYOUT",
+      "name": "Раскладка/раскрой по плану",
+      "price_rub": 200,
+      "price_unit": "sq"
+    }
+  ],
+  "piece_goods": [
+    {
+      "sku": "GLUE-25",
+      "name": "Клей плиточный усиленный, 25 кг",
+      "price_rub": 550
+    },
+    {
+      "sku": "GROUT-2",
+      "name": "Затирка эпоксидная, 2 кг",
+      "price_rub": 480
+    },
+    {
+      "sku": "LEVEL-100",
+      "name": "Система выравнивания плитки, 100 шт",
+      "price_rub": 390
+    }
+  ]
+}

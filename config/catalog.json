@@ -1,0 +1,76 @@
+{
+  "meta": {
+    "synthetic": true,
+    "currency": "RUB",
+    "note": "Синтетический каталог для демо: цены и позиции вымышленные, не коммерческие данные.",
+    "version": 1
+  },
+  "lumber": [
+    {
+      "sku": "DECK-45-140",
+      "name": "Доска палубная",
+      "thickness_mm": 45,
+      "width_mm": 140,
+      "lengths_mm": [3000, 4000, 6000],
+      "grade": "АБ",
+      "moisture": "сух",
+      "price_rub": 450,
+      "price_unit": "pi"
+    },
+    {
+      "sku": "PLANED-20-90",
+      "name": "Доска строганая",
+      "thickness_mm": 20,
+      "width_mm": 90,
+      "lengths_mm": [2000, 3000],
+      "grade": "А",
+      "moisture": "сух",
+      "price_rub": 120,
+      "price_unit": "pi"
+    },
+    {
+      "sku": "BEAM-100-100",
+      "name": "Брус",
+      "thickness_mm": 100,
+      "width_mm": 100,
+      "lengths_mm": [3000, 6000],
+      "grade": "А",
+      "moisture": "сух",
+      "price_rub": 25000,
+      "price_unit": "cu"
+    }
+  ],
+  "services": [
+    {
+      "sku": "PAINT",
+      "name": "Покраска",
+      "price_rub": 100,
+      "price_unit": "sq"
+    },
+    {
+      "sku": "ANTISEPTIC",
+      "name": "Антисептирование",
+      "price_rub": 3000,
+      "price_unit": "cu"
+    },
+    {
+      "sku": "BRUSHING",
+      "name": "Брашировка",
+      "price_rub": 150,
+      "price_unit": "sq"
+    },
+    {
+      "sku": "THERMO",
+      "name": "Термообработка",
+      "price_rub": 8000,
+      "price_unit": "cu"
+    }
+  ],
+  "piece_goods": [
+    {
+      "sku": "SCREW-5-50-100",
+      "name": "Саморез конструкционный 5×50, уп. 100 шт",
+      "price_rub": 350
+    }
+  ]
+}
