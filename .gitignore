@@ -16,3 +16,5 @@ backups/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
+# локальное дополнение compose для стенда (см. deploy/vps/)
+/docker-compose.override.yml
