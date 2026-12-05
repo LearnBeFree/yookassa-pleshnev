@@ -177,6 +177,29 @@ SQLite (WAL, внешние ключи) в томе `/data`:
 - Статика отдаётся без листинга каталогов; имя файла картинки проверяется
   регулярным выражением и не может выйти за пределы `demo_site/images`.
 
+### Выбор LLM-модели
+
+Продакшен-контур по 152-ФЗ — жёсткий fail-closed: модель сравнивается с
+`RU_ALLOWLIST`, и для разрешённой в тело добавляется
+`provider: {"only": [<ru-provider>], "allow_fallbacks": false}`, а ответ
+отклоняется, если Polza вернула другого провайдера. Модель вне allowlist
+отклоняется до HTTP-вызова (`LlmNotAllowedError`). Для демо-стенда без
+реальных ПД есть явный opt-in `APP_LLM_ALLOW_NON_RU_DEMO=1`, который
+разрешает ровно одну не-RU модель из `DEMO_NON_RU_ALLOWLIST` без
+`provider.only` и с `reasoning_effort`; маскирование ПД работает в обоих
+режимах. Схема выбора (`_resolve_call`):
+
+```
+model в RU_ALLOWLIST?
+  да  → label = <ru-provider>, transport = provider.only + allow_fallbacks:false
+  нет → флаг выключен?                         → отказ (LlmNotAllowedError), HTTP не уходит
+        флаг включён и model в DEMO_NON_RU?    → label = "demo-non-ru", transport = reasoning_effort
+        флаг включён, model НЕ в DEMO_NON_RU?  → отказ (whitelist, а не «разрешено всё»)
+```
+
+При сбое primary обычный fallback идёт на `LLM_FALLBACK_MODEL` из
+RU-allowlist; `fallback_used` и журнал отражают это без искажений.
+
 ## 8. Автономность
 
 `AutonomyWorker` работает в фоне при `APP_AUTONOMY_ENABLED=1`:

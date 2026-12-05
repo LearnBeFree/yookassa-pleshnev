@@ -6,6 +6,12 @@
 Поэтому модель, которой нет в `RU_ALLOWLIST`, отклоняется до запроса:
 тихий уход в не-RU провайдер в коде невозможен.
 
+Исключение — явный opt-in для демо-стенда без реальных ПД
+(`APP_LLM_ALLOW_NON_RU_DEMO=1`): он разрешает ровно одну не-RU модель из
+`DEMO_NON_RU_ALLOWLIST`, без `provider.only` и с `reasoning_effort`.
+PII-маскирование работает в обоих режимах одинаково. Продакшен-контур
+остаётся fail-closed.
+
 В журнал внешних вызовов пишутся только метаданные (модель, провайдер,
 гиперпараметры, число сообщений, имена инструментов) — никогда не
 содержимое сообщений и не ключ API.
@@ -31,6 +37,21 @@ RU_ALLOWLIST: dict[str, str] = {
     "qwen/qwen3.6-35b-a3b": "yandex",
     "deepseek/deepseek-v3.2": "yandex",
 }
+
+# Не-RU модели, разрешаемые ТОЛЬКО при APP_LLM_ALLOW_NON_RU_DEMO=1 и только
+# для демо-стенда без реальных ПД. Это whitelist, а не «разрешено всё».
+DEMO_NON_RU_ALLOWLIST: frozenset[str] = frozenset(
+    {"deepseek/deepseek-v4.1-flash-1017"}
+)
+
+# Метка провайдера для логов и LlmResult в демо-режиме: реального RU-провайдера
+# нет, писать имя модели как провайдер нельзя.
+DEMO_NON_RU_PROVIDER_LABEL = "demo-non-ru"
+
+# reasoning_effort для демо-модели: выбрано живым замером латентности и
+# качества tool-calling (см. отчёт) — "low" держит медиану < 8 с при
+# корректном tool_call в каждом вызове.
+DEMO_NON_RU_REASONING_EFFORT = "low"
 
 DEFAULT_PRIMARY_MODEL = "qwen/qwen3.6-35b-a3b"
 DEFAULT_FALLBACK_MODEL = "deepseek/deepseek-v3.2"
@@ -184,6 +205,34 @@ def _sanitized_params(
     }
 
 
+def _resolve_call(
+    model: str, allow_non_ru_demo: bool
+) -> tuple[str | None, dict[str, Any]]:
+    """Определить, как вызывать модель: метка провайдера + параметры тела.
+
+    Возвращает `(label, transport)`, где `label` — метка провайдера для
+    логов и `LlmResult.provider`, а `transport` — параметры, которые нужно
+    добавить в тело запроса.
+
+    - RU-модель → `label` = имя RU-провайдера, `transport` фиксирует
+      `provider.only` с `allow_fallbacks: false` (fail-closed).
+    - Демо-модель при `allow_non_ru_demo=True` → `label` = "demo-non-ru",
+      в `transport` только `reasoning_effort`, без `provider.only`.
+    - Иначе (флаг выключен или модели нет в демо-whitelist) → `(None, {})`:
+      вызов запрещён, HTTP-запрос не формируется.
+    """
+    ru_provider = RU_ALLOWLIST.get(model)
+    if ru_provider is not None:
+        return ru_provider, {
+            "provider": {"only": [ru_provider], "allow_fallbacks": False}
+        }
+    if allow_non_ru_demo and model in DEMO_NON_RU_ALLOWLIST:
+        return DEMO_NON_RU_PROVIDER_LABEL, {
+            "reasoning_effort": DEMO_NON_RU_REASONING_EFFORT
+        }
+    return None, {}
+
+
 class PolzaLlmClient:
     """Клиент Polza: primary → backup, только RU-провайдеры."""
 
@@ -196,6 +245,7 @@ class PolzaLlmClient:
         self._conn = conn
         self._primary = settings.llm_primary_model or DEFAULT_PRIMARY_MODEL
         self._backup = settings.llm_fallback_model or DEFAULT_FALLBACK_MODEL
+        self._allow_non_ru_demo = settings.llm_allow_non_ru_demo
         self._client = httpx.AsyncClient(
             base_url=settings.polza_base_url,
             headers={
@@ -223,8 +273,8 @@ class PolzaLlmClient:
         masked_messages, pii_masked = _mask_messages(messages)
         last_error: LlmError | None = None
         for model in (self._primary, self._backup):
-            provider = RU_ALLOWLIST.get(model)
-            if provider is None:
+            label, transport = _resolve_call(model, self._allow_non_ru_demo)
+            if label is None:
                 message = f"Модель {model} не входит в RU-allowlist; запрос отклонён."
                 # Отказ до HTTP-вызова тоже виден в журнале: иначе fail-closed
                 # ответ выглядел бы как успешный вызов без записи.
@@ -239,10 +289,15 @@ class PolzaLlmClient:
                     error_text=message,
                 )
                 raise LlmNotAllowedError(message)
+            # Строгая проверка провайдера в ответе — только RU-режим:
+            # в демо-режиме Polza не фиксирует провайдера, и имя не совпадёт.
+            expected_provider = label if model in RU_ALLOWLIST else None
             try:
                 return await self._chat_once(
                     model,
-                    provider,
+                    label,
+                    expected_provider,
+                    transport,
                     masked_messages,
                     tools,
                     temperature,
@@ -258,6 +313,8 @@ class PolzaLlmClient:
         self,
         model: str,
         provider: str,
+        expected_provider: str | None,
+        transport: dict[str, Any],
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
         temperature: float,
@@ -270,7 +327,7 @@ class PolzaLlmClient:
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
-            "provider": {"only": [provider], "allow_fallbacks": False},
+            **transport,
         }
         if tools:
             body["tools"] = tools
@@ -283,7 +340,9 @@ class PolzaLlmClient:
         error_text: str | None = None
         try:
             payload = await self._post_with_retry(body)
-            result = self._parse(payload, model, provider, fallback_used)
+            result = self._parse(
+                payload, model, provider, fallback_used, expected_provider
+            )
             return result
         except (LlmUnavailableError, LlmNotAllowedError) as exc:
             # Отклонение по RU-allowlist — тоже сбой вызова: в журнале error,
@@ -352,20 +411,27 @@ class PolzaLlmClient:
 
     @staticmethod
     def _parse(
-        payload: dict[str, Any], model: str, provider: str, fallback_used: bool
+        payload: dict[str, Any],
+        model: str,
+        provider: str,
+        fallback_used: bool,
+        expected_provider: str | None = None,
     ) -> LlmResult:
         """Разобрать ответ OpenAI-совместимого API в LlmResult.
 
-        Defense-in-depth по 152-ФЗ: если Polza вернула поле `provider` и оно
-        не совпадает с запрошенным RU-провайдером — fail-closed, ответ
-        отклоняется. Пока поля нет, поведение не меняется.
+        Defense-in-depth по 152-ФЗ: в RU-режиме (`expected_provider` задан)
+        если Polza вернула поле `provider` и оно не совпадает с запрошенным
+        RU-провайдером — fail-closed, ответ отклоняется. В демо-режиме
+        (`expected_provider is None`) провайдер не фиксируется, поэтому ответ
+        по имени провайдера не отклоняется; маскирование ПД уже применено.
         """
-        actual_provider = payload.get("provider")
-        if actual_provider is not None and str(actual_provider) != provider:
-            raise LlmNotAllowedError(
-                f"Polza ответила провайдером {actual_provider!r} вместо {provider!r}; "
-                "ответ отклонён (RU-allowlist)."
-            )
+        if expected_provider is not None:
+            actual_provider = payload.get("provider")
+            if actual_provider is not None and str(actual_provider) != expected_provider:
+                raise LlmNotAllowedError(
+                    f"Polza ответила провайдером {actual_provider!r} вместо "
+                    f"{expected_provider!r}; ответ отклонён (RU-allowlist)."
+                )
         choices = payload.get("choices") or []
         if not choices:
             raise LlmUnavailableError("Polza: пустой список choices")

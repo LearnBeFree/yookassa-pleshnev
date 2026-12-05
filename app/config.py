@@ -47,6 +47,7 @@ class Settings(BaseModel):
     polza_base_url: str = DEFAULT_POLZA_BASE_URL
     llm_primary_model: str = ""
     llm_fallback_model: str = ""
+    llm_allow_non_ru_demo: bool = False
     yookassa_mcp_token: str = Field(repr=False)
     yookassa_mcp_url: str = DEFAULT_YOOKASSA_MCP_URL
     yookassa_shop_id: str = Field(default="", repr=False)
@@ -249,6 +250,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         or DEFAULT_POLZA_BASE_URL,
         llm_primary_model=os.environ.get("LLM_PRIMARY_MODEL", "").strip(),
         llm_fallback_model=os.environ.get("LLM_FALLBACK_MODEL", "").strip(),
+        llm_allow_non_ru_demo=_bool_env("APP_LLM_ALLOW_NON_RU_DEMO", False),
         yookassa_mcp_token=_required_env("YOOKASSA_MCP_TOKEN"),
         yookassa_mcp_url=os.environ.get("YOOKASSA_MCP_URL", "").strip()
         or DEFAULT_YOOKASSA_MCP_URL,
