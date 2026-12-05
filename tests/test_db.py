@@ -425,3 +425,41 @@ def test_seed_stores_doc_id_as_is_for_each_tenant(
     assert conn.execute(
         "SELECT COUNT(*) FROM kb_docs WHERE tenant_id = 'lumber' AND doc_id = 'shared'"
     ).fetchone()[0] == 0
+
+
+def test_night_seed_reserves_leave_room_for_client(
+    conn: sqlite3.Connection, catalog: Catalog, kb_articles: list[dict[str, str]]
+) -> None:
+    """Ночной сид резервирует склад A и B, но клиент 4×3 (24 шт) ещё проходит.
+
+    Регрессия: раньше заказ A забирал все 4 м доски, а заказ B оставался без
+    резерва — клиент на той же БД не мог купить даже 24 шт. Теперь обе ночные
+    заявки держат свои позиции, а свободного остатка хватает на демо-корзину.
+    """
+    from app.autonomy import NIGHT_SEED_PENDING_ORDER, build_night_seed
+    from app.ports import SqliteInventoryAdapter, SqliteReservationAdapter
+
+    tiles_catalog = Catalog.load(CONFIG_DIR / "tenants" / "tiles" / "catalog.json")
+    tiles_kb = load_kb_articles(CONFIG_DIR / "tenants" / "tiles" / "kb.json")
+    profiles = [(catalog, kb_articles, "lumber"), (tiles_catalog, tiles_kb, "tiles")]
+
+    build_night_seed(conn, catalog, kb_articles, profiles=profiles)
+
+    reservations = SqliteReservationAdapter(conn)
+    stock_4000 = conn.execute(
+        "SELECT stock_qty FROM inventory "
+        "WHERE sku = 'DECK-45-140' AND length_mm = 4000"
+    ).fetchone()[0]
+    reserved_4000 = reservations.active_pieces("DECK-45-140", 4000)
+    assert stock_4000 - reserved_4000 >= 31
+    # Заказ B (ожидание оплаты) действительно держит резервы своих позиций.
+    assert reservations.active_for_order(NIGHT_SEED_PENDING_ORDER)
+
+    # Клиентская корзина 4×3 = 24 шт проходит резерв-гейт на свободный остаток.
+    reservations.reserve(
+        "client-4x3",
+        "s-client",
+        [("DECK-45-140", 4000, 24)],
+        "2999-01-01T00:00:00+00:00",
+        SqliteInventoryAdapter(conn),
+    )

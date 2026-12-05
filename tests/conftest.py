@@ -20,11 +20,12 @@ def _fast_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     в event loop). `moysklad_client` не патчим: его тесты сами подменяют sleep
     и проверяют значения backoff.
     """
-    from app import mcp_client, yookassa_rest
+    from app import llm_client, mcp_client, yookassa_rest
 
     monkeypatch.setattr(mcp_client, "BACKOFF_SECONDS", (0.0, 0.0))
     monkeypatch.setattr(mcp_client, "DEDUP_LAG_SECONDS", 0.0)
     monkeypatch.setattr(yookassa_rest, "BACKOFF_SECONDS", (0.0, 0.0))
+    monkeypatch.setattr(llm_client, "BACKOFF_SECONDS", (0.0,))
 
 
 @pytest.fixture(scope="session")

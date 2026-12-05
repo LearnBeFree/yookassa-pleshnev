@@ -45,6 +45,7 @@ from app.mcp_client import (
     YooKassaMcpClient,
 )
 from app.moysklad_client import MoySkladClient, MSOrderPosition
+from app.notifications import PAYMENT_CANCELLED_TEXT, PAYMENT_RECEIVED_TEXT
 from app.ports import (
     CartItem,
     CartState,
@@ -81,34 +82,6 @@ VALID_DELIVERY_MODES = ("pickup", "delivery")
 DEPOSIT_PERCENT = 0.20
 DEPOSIT_MIN_RUB = 3000.0
 CATALOG_DOMAIN_TEXT = "пиломатериалы и услуги"
-
-# Тексты уведомлений клиенту о статусе оплаты. Один источник для
-# синхронного пути `sync_payment`: переход статуса заказа видит ровно один
-# путь, поэтому дублей нет, а текст у клиента не зависит от того, кто
-# первым заметил оплату.
-PAID_MESSAGE = (
-    "Оплата получена — спасибо! Заказ {short} передан в работу. "
-    "Изменения согласуйте здесь, их подтвердит менеджер."
-)
-CANCELLED_MESSAGE = (
-    "Платёж по заказу {short} отменён. Заказ можно оплатить заново: {url}"
-)
-CANCELLED_NO_URL_MESSAGE = (
-    "Платёж по заказу {short} отменён. Свяжитесь с менеджером, чтобы оплатить заказ заново."
-)
-
-
-def PAYMENT_RECEIVED_TEXT(order_id: str) -> str:
-    """Текст клиенту о полученной оплате заказа."""
-    return PAID_MESSAGE.format(short=order_id[:8])
-
-
-def PAYMENT_CANCELLED_TEXT(order_id: str, url: str | None) -> str:
-    """Текст клиенту об отменённом платеже; без ссылки — просьба к менеджеру."""
-    if url:
-        return CANCELLED_MESSAGE.format(short=order_id[:8], url=url)
-    return CANCELLED_NO_URL_MESSAGE.format(short=order_id[:8])
-
 
 _log = logging.getLogger(__name__)
 
@@ -2067,9 +2040,9 @@ class CartService:
         """Синхронизировать статус платежа заказа через MCP get_payment.
 
         При переходе `pending_payment → paid/cancelled` клиенту кладётся
-        уведомление в буфер — тем же текстом, что у воркера автономности.
-        Воркер при этом второй раз не уведомляет: переход видит ровно один
-        из путей, поэтому дублей нет.
+        уведомление в буфер — тем же текстом, что у воркера автономности
+        (`app/notifications.py`). Воркер при этом второй раз не уведомляет:
+        переход видит ровно один из путей, поэтому дублей нет.
         """
         order = self._orders.get_order(order_id)
         if order is None:

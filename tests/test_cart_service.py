@@ -1333,6 +1333,8 @@ async def test_payment_link_fresh_claim_reports_forming(
     assert again.forming is True
     assert again.confirmation_url is None
     assert "формируется" in again.message
+    assert again.payable_rub == pytest.approx(again.total_rub)
+    assert again.remaining_rub == pytest.approx(0.0)
 
 
 async def test_payment_link_forbidden_marks_claim_canceled(
