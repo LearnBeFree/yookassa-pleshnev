@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import analytics
+from app.db import utc_now_iso
 from app.hitl_service import HitlError, HitlService
 from app.mcp_client import (
     McpError,
@@ -138,12 +139,16 @@ class RopToolRouter:
         hitl: HitlService,
         digest_provider: DigestProvider,
         ms: Any | None = None,
+        tenant_id: str | None = None,
+        tenant_name: str | None = None,
     ) -> None:
         self._conn = conn
         self._mcp = mcp
         self._hitl = hitl
         self._digest_provider = digest_provider
         self._ms = ms
+        self._tenant_id = tenant_id
+        self._tenant_name = tenant_name
         self._reservations = SqliteReservationAdapter(conn)
 
     # --- схемы ------------------------------------------------------------
@@ -353,20 +358,36 @@ class RopToolRouter:
             except McpError as exc:
                 payments_error = str(exc)
         reconciliation = analytics.reconcile_orders_with_yookassa(
-            self._conn, payments_items, since_hours
+            self._conn, payments_items, since_hours, tenant_id=self._tenant_id
         )
-        return {
+        result: dict[str, Any] = {
             "summary": _reconciliation_summary(reconciliation, payments_error),
             "reconciliation": reconciliation,
             "payments_error": payments_error,
         }
+        if self._tenant_id is not None:
+            result["tenant_id"] = self._tenant_id
+            # Сверка локальных заказов — по магазину, но сам тестовый аккаунт
+            # ЮKassa общий: платёжные данные MCP не разделены по тенантам.
+            result["shared_account"] = True
+            result["note"] = (
+                "Локальные заказы отфильтрованы по выбранному магазину; "
+                "аккаунт ЮKassa в демо-стенде общий на оба магазина."
+            )
+        return result
 
     async def _get_moysklad_status(self) -> dict[str, Any]:
         """Состояние МойСклад и активные резервы; ошибки MS не роняют инструмент."""
-        active_reservations = len(self._reservations.list_active(limit=100))
+        active_reservations = self._active_reservations_count()
         orders = self._ms_sync_stats()
+        shared_note = (
+            "Аккаунт МойСклад в демо-стенде общий на оба магазина; "
+            "локальная статистика заказов отфильтрована по выбранному магазину."
+            if self._tenant_id is not None
+            else None
+        )
         if self._ms is None:
-            return {
+            result: dict[str, Any] = {
                 "configured": False,
                 "healthy": None,
                 "message": "МойСклад не подключён (нет MS_API_KEY)",
@@ -374,13 +395,17 @@ class RopToolRouter:
                 "active_reservations": active_reservations,
                 "recent_orders": [],
             }
+            if shared_note is not None:
+                result["shared_account"] = True
+                result["note"] = shared_note
+            return result
         healthy = await self._ms.health_check()
         recent: list[dict[str, Any]] = []
         try:
             recent = _recent_orders(await self._ms.list_recent_orders(limit=5))
         except MoySkladError:
             recent = []
-        return {
+        result = {
             "configured": True,
             "healthy": healthy,
             "message": "МойСклад подключён" if healthy else "МойСклад недоступен",
@@ -388,13 +413,35 @@ class RopToolRouter:
             "active_reservations": active_reservations,
             "recent_orders": recent,
         }
+        if shared_note is not None:
+            result["shared_account"] = True
+            result["note"] = shared_note
+        return result
+
+    def _active_reservations_count(self) -> int:
+        """Число активных резервов; при тенанте — только его заказов."""
+        if self._tenant_id is None:
+            return len(self._reservations.list_active(limit=100))
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS total FROM stock_reservations r "
+            "WHERE r.status = 'active' AND r.expires_at > ? "
+            "AND EXISTS (SELECT 1 FROM orders o WHERE o.order_id = r.order_id "
+            "AND o.tenant_id = ?)",
+            (utc_now_iso(), self._tenant_id),
+        ).fetchone()
+        return int(row["total"]) if row is not None else 0
 
     def _ms_sync_stats(self) -> dict[str, int]:
         """Распределение заказов по статусу синхронизации с МойСклад."""
         stats = {"synced": 0, "failed": 0, "not_configured": 0}
+        tenant_clause = " WHERE tenant_id = ?" if self._tenant_id is not None else ""
+        params: tuple[Any, ...] = (
+            (self._tenant_id,) if self._tenant_id is not None else ()
+        )
         rows = self._conn.execute(
-            "SELECT ms_sync_status, COUNT(*) AS total FROM orders "
-            "GROUP BY ms_sync_status"
+            "SELECT ms_sync_status, COUNT(*) AS total FROM orders"
+            f"{tenant_clause} GROUP BY ms_sync_status",
+            params,
         ).fetchall()
         for row in rows:
             status = str(row["ms_sync_status"])
@@ -443,20 +490,24 @@ class RopToolRouter:
         if since_hours <= 0:
             raise ValueError("since_hours должен быть больше 0")
         return {
-            "funnel": analytics.funnel_metrics(self._conn, since_hours),
+            "funnel": analytics.funnel_metrics(
+                self._conn, since_hours, tenant_id=self._tenant_id
+            ),
             "call_stats": analytics.external_call_stats(self._conn, since_hours),
         }
 
     def _get_unpaid(self) -> dict[str, Any]:
         """Неоплаченные заказы и очередь ручной помощи менеджера."""
         return {
-            "unpaid": analytics.unpaid_orders(self._conn),
-            "manual_queue": analytics.queue_rows(self._conn),
+            "unpaid": analytics.unpaid_orders(self._conn, tenant_id=self._tenant_id),
+            "manual_queue": analytics.queue_rows(self._conn, tenant_id=self._tenant_id),
         }
 
     def _get_pending_hitl(self) -> dict[str, Any]:
         """Заявки на утверждение менеджера (только чтение)."""
-        requests = self._hitl.list_requests("pending_approval")
+        requests = self._hitl.list_requests(
+            "pending_approval", tenant_id=self._tenant_id
+        )
         return {"requests": [item.model_dump(mode="json") for item in requests]}
 
     async def _get_refund_history(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -484,14 +535,16 @@ class RopToolRouter:
         rows = self._conn.execute(
             "SELECT r.request_id, r.order_id, r.session_id, r.kind, r.status, "
             "r.delta_rub, r.yookassa_refund_id, r.decided_by, r.updated_at, "
-            "o.yookassa_payment_id, "
+            "o.yookassa_payment_id, o.tenant_id AS tenant_id, "
             "(SELECT a.details_json FROM hitl_audit_log a "
             " WHERE a.request_id = r.request_id AND a.action = 'executed' "
             " ORDER BY a.id DESC LIMIT 1) AS executed_details "
             "FROM order_change_requests r "
             "JOIN orders o ON o.order_id = r.order_id "
-            "WHERE r.status = 'executed' AND r.yookassa_refund_id IS NOT NULL "
-            "ORDER BY r.updated_at DESC, r.rowid DESC"
+            "WHERE r.status = 'executed' AND r.yookassa_refund_id IS NOT NULL"
+            f"{' AND o.tenant_id = ?' if self._tenant_id is not None else ''} "
+            "ORDER BY r.updated_at DESC, r.rowid DESC",
+            (self._tenant_id,) if self._tenant_id is not None else (),
         ).fetchall()
         refunds: list[dict[str, Any]] = []
         for row in rows:

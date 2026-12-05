@@ -346,3 +346,137 @@ def test_reconcile_active_reservations_exclude_expired(
     active = result["totals"]["active_reservations"]
     assert active["count"] == 1
     assert active["pieces"] == 5
+
+# --- фильтрация по tenant_id ----------------------------------------------
+
+
+def _session_tenant(
+    conn: sqlite3.Connection,
+    session_id: str,
+    tenant_id: str,
+    hours_ago: float = 1,
+) -> None:
+    """Клиентская сессия конкретного магазина."""
+    conn.execute(
+        "INSERT INTO sessions (session_id, role, channel, tenant_id, created_at) "
+        "VALUES (?, 'client', 'widget', ?, ?)",
+        (session_id, tenant_id, _iso(hours_ago)),
+    )
+
+
+def _order_tenant(
+    conn: sqlite3.Connection,
+    order_id: str,
+    session_id: str,
+    tenant_id: str,
+    status: str = "pending_payment",
+    total: float = 100.0,
+    payment_id: str | None = "pay-x",
+    hours_ago: float = 1,
+) -> None:
+    """Заказ конкретного магазина."""
+    conn.execute(
+        "INSERT INTO orders (order_id, session_id, status, total_rub, tenant_id, "
+        "yookassa_payment_id, payment_status, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+        (
+            order_id,
+            session_id,
+            status,
+            total,
+            tenant_id,
+            payment_id,
+            _iso(hours_ago),
+            _iso(hours_ago),
+        ),
+    )
+
+
+def test_funnel_metrics_filters_by_tenant(conn: sqlite3.Connection) -> None:
+    """Воронка магазина не смешивает сессии и заказы соседнего домена."""
+    _session_tenant(conn, "l1", "lumber")
+    _session_tenant(conn, "t1", "tiles")
+    _order_tenant(conn, "lo1", "l1", "lumber", status="paid", total=1000.0)
+    _order_tenant(conn, "to1", "t1", "tiles", status="paid", total=2000.0)
+    conn.commit()
+
+    lumber = analytics.funnel_metrics(conn, since_hours=24, tenant_id="lumber")
+    tiles = analytics.funnel_metrics(conn, since_hours=24, tenant_id="tiles")
+    both = analytics.funnel_metrics(conn, since_hours=24)
+
+    assert lumber["dialogs"] == 1
+    assert lumber["orders"] == 1
+    assert lumber["paid_total_rub"] == pytest.approx(1000.0)
+    assert tiles["dialogs"] == 1
+    assert tiles["paid_total_rub"] == pytest.approx(2000.0)
+    assert both["dialogs"] == 2
+    assert both["paid_total_rub"] == pytest.approx(3000.0)
+
+
+def test_unpaid_orders_filter_by_tenant(conn: sqlite3.Connection) -> None:
+    _session_tenant(conn, "l1", "lumber")
+    _session_tenant(conn, "t1", "tiles")
+    _order_tenant(conn, "lo1", "l1", "lumber", payment_id="pay-l")
+    _order_tenant(conn, "to1", "t1", "tiles", payment_id="pay-t")
+    conn.commit()
+
+    assert [row["order_id"] for row in analytics.unpaid_orders(conn)] == ["lo1", "to1"]
+    lumber = analytics.unpaid_orders(conn, tenant_id="lumber")
+    assert [row["order_id"] for row in lumber] == ["lo1"]
+    tiles = analytics.unpaid_orders(conn, tenant_id="tiles")
+    assert [row["order_id"] for row in tiles] == ["to1"]
+
+
+def test_queue_rows_filter_by_tenant(conn: sqlite3.Connection) -> None:
+    _session_tenant(conn, "l1", "lumber")
+    _session_tenant(conn, "t1", "tiles")
+    _order_tenant(conn, "lo1", "l1", "lumber")
+    _order_tenant(conn, "to1", "t1", "tiles")
+    now = utc_now_iso()
+    conn.execute(
+        "INSERT INTO pending_payment_queue (session_id, order_id, amount_rub, "
+        "description, created_at, status) VALUES ('l1', 'lo1', 100, 'd', ?, 'queued')",
+        (now,),
+    )
+    conn.execute(
+        "INSERT INTO pending_payment_queue (session_id, order_id, amount_rub, "
+        "description, created_at, status) VALUES ('t1', 'to1', 200, 'd', ?, 'queued')",
+        (now,),
+    )
+    conn.commit()
+
+    lumber = analytics.queue_rows(conn, tenant_id="lumber")
+    tiles = analytics.queue_rows(conn, tenant_id="tiles")
+    assert [row["order_id"] for row in lumber] == ["lo1"]
+    assert [row["order_id"] for row in tiles] == ["to1"]
+    assert len(analytics.queue_rows(conn)) == 2
+
+
+def test_reconcile_tenant_excludes_foreign_payments(conn: sqlite3.Connection) -> None:
+    """Платёж соседнего магазина не считается «платежом без заказа»."""
+    _session_tenant(conn, "l1", "lumber")
+    _session_tenant(conn, "t1", "tiles")
+    _order_tenant(
+        conn, "lo1", "l1", "lumber", status="paid", total=1000.0, payment_id="pay-l"
+    )
+    _order_tenant(
+        conn, "to1", "t1", "tiles", status="paid", total=2000.0, payment_id="pay-t"
+    )
+    conn.commit()
+
+    payments = [{"id": "pay-l"}, {"id": "pay-t"}, {"id": "pay-stranger"}]
+    lumber = analytics.reconcile_orders_with_yookassa(
+        conn, payments, since_hours=24, tenant_id="lumber"
+    )
+    tiles = analytics.reconcile_orders_with_yookassa(
+        conn, payments, since_hours=24, tenant_id="tiles"
+    )
+
+    # Чужой платёж исключён, но действительно неопознанный остаётся видимым.
+    assert [item["id"] for item in lumber["unlinked_payments"]] == ["pay-stranger"]
+    assert [item["id"] for item in tiles["unlinked_payments"]] == ["pay-stranger"]
+    assert lumber["matched"] == ["pay-l"]
+    assert tiles["matched"] == ["pay-t"]
+    # Без фильтра оба платежа остаются «лишними» ровно так же, как раньше.
+    both = analytics.reconcile_orders_with_yookassa(conn, payments, since_hours=24)
+    assert [item["id"] for item in both["unlinked_payments"]] == ["pay-stranger"]

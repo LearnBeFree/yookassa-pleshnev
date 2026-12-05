@@ -412,20 +412,22 @@ def _migrate_carts(conn: sqlite3.Connection) -> None:
 def _migrate_escalations(conn: sqlite3.Connection) -> None:
     """Схлопнуть дубли открытых эскалаций и включить атомарный дедуп.
 
-    Раньше уникальность открытой заявки держалась на SELECT→INSERT в
-    адаптере: два одновременных запроса могли создать две строки. Частичный
-    уникальный индекс делает дедуп гарантией схемы; перед его созданием
-    лишние открытые дубли (если они успели появиться) схлопываются до
-    самой свежей строки, иначе `CREATE UNIQUE INDEX` упал бы на старте.
+    Уникальность открытой заявки держится на частичном индексе, а не на
+    SELECT→INSERT в адаптере: два одновременных запроса не создадут две
+    строки. Прежний индекс без `tenant_id` пересоздаётся: одинаковая
+    причина у разных магазинов — разные заявки, а дубли внутри одного
+    магазина схлопываются до самой свежей строки, иначе `CREATE UNIQUE
+    INDEX` упал бы на старте.
     """
+    conn.execute("DROP INDEX IF EXISTS idx_escalations_open_unique")
     conn.execute(
         "DELETE FROM escalations WHERE status = 'open' AND rowid NOT IN ("
         "SELECT MAX(rowid) FROM escalations WHERE status = 'open' "
-        "GROUP BY session_id, reason)"
+        "GROUP BY tenant_id, session_id, reason)"
     )
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_escalations_open_unique "
-        "ON escalations(session_id, reason) WHERE status = 'open'"
+        "ON escalations(tenant_id, session_id, reason) WHERE status = 'open'"
     )
 
 

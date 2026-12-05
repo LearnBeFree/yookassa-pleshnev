@@ -56,6 +56,7 @@ from app.db import (
     load_kb_articles,
     reset_and_seed,
     reset_and_seed_all,
+    utc_now_iso,
 )
 from app.hitl_service import HitlConflict, HitlError, HitlNotFound, HitlService
 from app.llm_client import LlmNotAllowedError, PolzaLlmClient
@@ -273,6 +274,20 @@ def _hitl(request: Request) -> HitlService:
     """HITL-сервис заявок из состояния приложения."""
     service: HitlService = request.app.state.hitl
     return service
+
+
+def _validate_optional_tenant(request: Request, tenant: str | None) -> str | None:
+    """Проверить необязательный query-параметр `tenant`.
+
+    `None` — параметр не передан, поведение прежнее (все магазины вместе).
+    Неизвестный тенант — 400, как в `/api/catalog` и `/api/chat`.
+    """
+    if tenant is None:
+        return None
+    runtimes: dict[str, TenantRuntime] = request.app.state.runtimes
+    if tenant not in runtimes:
+        raise HTTPException(status_code=400, detail=f"неизвестный тенант {tenant!r}")
+    return tenant
 
 
 def _hitl_http_error(exc: HitlError) -> HTTPException:
@@ -541,22 +556,9 @@ def create_app(
             tenant_catalogs: dict[str, Catalog] = {}
             tenant_kbs: dict[str, list[dict[str, str]]] = {}
             seed_profiles = []
-            default_id = registry.default_tenant_id
             for tenant_id in registry.ids():
                 tenant_catalog = Catalog.load(registry.catalog_path(tenant_id))
-                raw_kb = load_kb_articles(registry.kb_path(tenant_id))
-                # `kb_docs.doc_id` — глобальный PRIMARY KEY, а домены могут
-                # делить идентификатор статьи (например deposit-and-reserve).
-                # Для не-дефолтных тенантов документы пространствуются
-                # префиксом, чтобы сид второго домена не падал на коллизии.
-                tenant_kb = (
-                    raw_kb
-                    if tenant_id == default_id
-                    else [
-                        {**article, "doc_id": f"{tenant_id}:{article['doc_id']}"}
-                        for article in raw_kb
-                    ]
-                )
+                tenant_kb = load_kb_articles(registry.kb_path(tenant_id))
                 tenant_catalogs[tenant_id] = tenant_catalog
                 tenant_kbs[tenant_id] = tenant_kb
                 seed_profiles.append((tenant_catalog, tenant_kb, tenant_id))
@@ -608,6 +610,40 @@ def create_app(
             system_prompt=ROP_SYSTEM_PROMPT,
             chat_timeout_s=active.chat_timeout_s,
         )
+        # По одному read-only агенту РОПа на магазин: локальные данные
+        # (воронка, заказы, заявки, эскалации) фильтруются по tenant_id, а
+        # аккаунты ЮKassa и МойСклад в демо-стенде общие — это честно
+        # записано в системном промпте каждого агента.
+        rop_agents: dict[str, AgentLoop] = {}
+        for tenant_id, runtime in runtimes.items():
+            profile = runtime.profile
+            display_name = (
+                profile.display_name if profile is not None else tenant_id
+            )
+            tenant_prompt = (
+                f"{ROP_SYSTEM_PROMPT}\n\n"
+                f"Текущий выбранный магазин: {display_name} ({tenant_id}). "
+                "Локальные данные (воронка, заказы, заявки, эскалации) относятся "
+                "только к этому магазину; аккаунты ЮKassa и МойСклад в демо-стенде "
+                "общие на оба магазина."
+            )
+            rop_agents[tenant_id] = AgentLoop(
+                llm,
+                RopToolRouter(
+                    conn,
+                    mcp,
+                    runtime.hitl_service,
+                    worker.latest_summary,
+                    ms=ms,
+                    tenant_id=tenant_id,
+                    tenant_name=display_name,
+                ),
+                dialog,
+                runtime.cart_service,
+                role="rop",
+                system_prompt=tenant_prompt,
+                chat_timeout_s=active.chat_timeout_s,
+            )
 
         app.state.settings = active
         app.state.conn = conn
@@ -633,6 +669,7 @@ def create_app(
         app.state.worker = worker
         app.state.rop_router = rop_router
         app.state.rop_agent = rop_agent
+        app.state.rop_agents = rop_agents
         worker_task: asyncio.Task[None] | None = None
         if active.autonomy_enabled:
             worker_task = asyncio.create_task(worker.run_forever())
@@ -925,7 +962,15 @@ def create_app(
                 detail="сессия РОПа должна иметь префикс rop-",
             )
         session_id = payload.session_id or f"{ROP_SESSION_PREFIX}{uuid.uuid4().hex}"
-        agent: AgentLoop = request.app.state.rop_agent
+        if payload.tenant is not None:
+            tenant_id = _validate_optional_tenant(request, payload.tenant)
+            agents: dict[str, AgentLoop] = request.app.state.rop_agents
+            if tenant_id is not None and tenant_id in agents:
+                agent: AgentLoop = agents[tenant_id]
+            else:
+                agent = request.app.state.rop_agent
+        else:
+            agent = request.app.state.rop_agent
         try:
             reply = await agent.chat(session_id, message)
         except LlmNotAllowedError as exc:
@@ -939,18 +984,29 @@ def create_app(
         }
 
     @app.get("/api/rop/dashboard", dependencies=[Depends(_require_admin)])
-    async def rop_dashboard(request: Request) -> dict[str, Any]:
-        """Дашборд РОПа: воронка, неоплаченные, очередь, заявки, вызовы, сводка."""
+    async def rop_dashboard(
+        request: Request, tenant: str | None = Query(default=None)
+    ) -> dict[str, Any]:
+        """Дашборд РОПа: воронка, неоплаченные, очередь, заявки, вызовы, сводка.
+
+        `tenant` ограничивает локальные данные одним магазином; сводка и
+        статистика внешних вызовов остаются общими.
+        """
         conn = _conn(request)
         worker: AutonomyWorker = request.app.state.worker
-        open_escalations = request.app.state.escalations.list_open()
+        tenant_id = _validate_optional_tenant(request, tenant)
+        open_escalations = request.app.state.escalations.list_open(
+            tenant_id=tenant_id
+        )
         return {
-            "funnel": analytics.funnel_metrics(conn),
-            "unpaid": analytics.unpaid_orders(conn),
-            "queue": analytics.queue_rows(conn),
+            "funnel": analytics.funnel_metrics(conn, tenant_id=tenant_id),
+            "unpaid": analytics.unpaid_orders(conn, tenant_id=tenant_id),
+            "queue": analytics.queue_rows(conn, tenant_id=tenant_id),
             "pending_hitl": [
                 item.model_dump(mode="json")
-                for item in _hitl(request).list_requests("pending_approval")
+                for item in _hitl(request).list_requests(
+                    "pending_approval", tenant_id=tenant_id
+                )
             ],
             "escalations": [item.to_dict() for item in open_escalations],
             "escalations_open": len(open_escalations),
@@ -962,24 +1018,15 @@ def create_app(
     async def rop_escalations(
         request: Request,
         status: Literal["open", "resolved"] = Query(default="open"),
+        tenant: str | None = Query(default=None),
     ) -> dict[str, Any]:
         """Эскалации на менеджера: по умолчанию только открытые, свежие сверху."""
         escalations: SqliteEscalationAdapter = request.app.state.escalations
-        if status == "open":
-            items = [item.to_dict() for item in escalations.list_open()]
-        else:
-            rows = _conn(request).execute(
-                "SELECT escalation_id FROM escalations WHERE status = ? "
-                "ORDER BY created_at DESC, rowid DESC",
-                (status,),
-            ).fetchall()
-            items = [
-                item.to_dict()
-                for item in (
-                    escalations.get(str(row["escalation_id"])) for row in rows
-                )
-                if item is not None
-            ]
+        tenant_id = _validate_optional_tenant(request, tenant)
+        items = [
+            item.to_dict()
+            for item in escalations.list_by_status(status, tenant_id=tenant_id)
+        ]
         return {"items": items}
 
     @app.post(
@@ -1004,19 +1051,45 @@ def create_app(
         }
 
     @app.get("/api/moysklad/status", dependencies=[Depends(_require_admin)])
-    async def moysklad_status(request: Request) -> dict[str, Any]:
-        """Состояние МойСклад: настроен, здоров, заказы, резервы (не бросает)."""
+    async def moysklad_status(
+        request: Request, tenant: str | None = Query(default=None)
+    ) -> dict[str, Any]:
+        """Состояние МойСклад: настроен, здоров, заказы, резервы (не бросает).
+
+        `tenant` фильтрует локальный счётчик заказов и активные резервы;
+        внешние последние заказы МойСклад и сам аккаунт в демо-стенде общие.
+        """
         conn = _conn(request)
+        tenant_id = _validate_optional_tenant(request, tenant)
         ms: MoySkladClient | None = request.app.state.ms
         reservations: SqliteReservationAdapter = request.app.state.reservations
         stats = {"synced": 0, "failed": 0, "not_configured": 0}
-        for row in conn.execute(
-            "SELECT ms_sync_status, COUNT(*) AS total FROM orders GROUP BY ms_sync_status"
-        ).fetchall():
+        if tenant_id is None:
+            rows = conn.execute(
+                "SELECT ms_sync_status, COUNT(*) AS total FROM orders "
+                "GROUP BY ms_sync_status"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT ms_sync_status, COUNT(*) AS total FROM orders "
+                "WHERE tenant_id = ? GROUP BY ms_sync_status",
+                (tenant_id,),
+            ).fetchall()
+        for row in rows:
             status = str(row["ms_sync_status"])
             if status in stats:
                 stats[status] = int(row["total"])
-        active_reservations = len(reservations.list_active(limit=1000))
+        if tenant_id is None:
+            active_reservations = len(reservations.list_active(limit=1000))
+        else:
+            active_row = conn.execute(
+                "SELECT COUNT(*) AS total FROM stock_reservations r "
+                "WHERE r.status = 'active' AND r.expires_at > ? "
+                "AND EXISTS (SELECT 1 FROM orders o WHERE o.order_id = r.order_id "
+                "AND o.tenant_id = ?)",
+                (utc_now_iso(), tenant_id),
+            ).fetchone()
+            active_reservations = int(active_row["total"]) if active_row else 0
         if ms is None:
             return {
                 "configured": False,
@@ -1024,6 +1097,7 @@ def create_app(
                 "orders": stats,
                 "active_reservations": active_reservations,
                 "recent_orders": [],
+                "shared_account": True,
                 "error": None,
             }
         healthy: bool | None = None
@@ -1056,29 +1130,41 @@ def create_app(
             "orders": stats,
             "active_reservations": active_reservations,
             "recent_orders": recent,
+            "shared_account": True,
             "error": error_text,
         }
 
     @app.get("/api/rop/sessions", dependencies=[Depends(_require_admin)])
-    async def rop_sessions(request: Request) -> list[dict[str, Any]]:
-        """Клиентские сессии: время, канал, число сообщений, итог корзины/заказа."""
+    async def rop_sessions(
+        request: Request, tenant: str | None = Query(default=None)
+    ) -> list[dict[str, Any]]:
+        """Клиентские сессии: время, канал, число сообщений, итог корзины/заказа.
+
+        `tenant` ограничивает список сессиями одного магазина.
+        """
         conn = _conn(request)
+        tenant_id = _validate_optional_tenant(request, tenant)
+        tenant_clause = " AND s.tenant_id = ?" if tenant_id is not None else ""
+        params: tuple[Any, ...] = (tenant_id,) if tenant_id is not None else ()
         rows = conn.execute(
             "SELECT s.session_id, s.created_at, s.channel, s.client_name, "
-            "s.client_contact, "
+            "s.client_contact, s.tenant_id, "
             "(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.session_id) AS messages, "
             "(SELECT COALESCE(SUM(ci.amount), 0) FROM cart_items ci "
             " WHERE ci.session_id = s.session_id) AS cart_total, "
             "(SELECT COALESCE(SUM(o.total_rub), 0) FROM orders o "
             " WHERE o.session_id = s.session_id AND o.status = 'paid') AS paid_total "
-            "FROM sessions s WHERE s.role = 'client' "
-            "ORDER BY s.created_at DESC, s.rowid DESC"
+            "FROM sessions s WHERE s.role = 'client'"
+            f"{tenant_clause} "
+            "ORDER BY s.created_at DESC, s.rowid DESC",
+            params,
         ).fetchall()
         return [
             {
                 "session_id": row["session_id"],
                 "created_at": row["created_at"],
                 "channel": row["channel"],
+                "tenant_id": row["tenant_id"],
                 "client_name": row["client_name"] or "",
                 "client_contact": row["client_contact"] or "",
                 "messages": int(row["messages"]),
@@ -1439,12 +1525,15 @@ def create_app(
 
     @app.get("/api/hitl/requests", dependencies=[Depends(_require_admin)])
     async def list_hitl_requests(
-        request: Request, status: str | None = Query(default=None)
+        request: Request,
+        status: str | None = Query(default=None),
+        tenant: str | None = Query(default=None),
     ) -> list[dict[str, Any]]:
-        """Заявки на изменение заказов, опционально по статусу."""
+        """Заявки на изменение заказов, опционально по статусу и магазину."""
+        tenant_id = _validate_optional_tenant(request, tenant)
         return [
             item.model_dump(mode="json")
-            for item in _hitl(request).list_requests(status)
+            for item in _hitl(request).list_requests(status, tenant_id=tenant_id)
         ]
 
     @app.get("/api/hitl/requests/{request_id}", dependencies=[Depends(_require_admin)])

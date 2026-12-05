@@ -30,7 +30,11 @@ def _ratio(numerator: int, denominator: int) -> float:
     return round(numerator / denominator, 3)
 
 
-def funnel_metrics(conn: sqlite3.Connection, since_hours: float = 24) -> dict[str, Any]:
+def funnel_metrics(
+    conn: sqlite3.Connection,
+    since_hours: float = 24,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
     """Воронка за период: диалоги → корзина → заказ → оплата.
 
     Диалоги — клиентские сессии, созданные за период (с разбивкой по каналу).
@@ -43,40 +47,58 @@ def funnel_metrics(conn: sqlite3.Connection, since_hours: float = 24) -> dict[st
     `paid_total_rub` — сумма оплаченных заказов по их полной сумме
     (`old_total`), это НЕ нетто-выручка: возвраты и доплаты здесь не
     вычитаются и не прибавляются.
+
+    `tenant_id` ограничивает воронку локальными данными одного магазина:
+    сессии и заказы фильтруются по своему `tenant_id`. `None` — прежнее
+    поведение (все магазины вместе).
     """
     since = _since_iso(since_hours)
+    tenant_sessions = " AND tenant_id = ?" if tenant_id is not None else ""
+    tenant_orders = " AND tenant_id = ?" if tenant_id is not None else ""
+    sessions_params: list[Any] = [since]
+    orders_params: list[Any] = [since]
+    if tenant_id is not None:
+        sessions_params.append(tenant_id)
+        orders_params.append(tenant_id)
     dialogs = int(
         conn.execute(
-            "SELECT COUNT(*) AS total FROM sessions WHERE role = 'client' AND created_at >= ?",
-            (since,),
+            "SELECT COUNT(*) AS total FROM sessions WHERE role = 'client' "
+            f"AND created_at >= ?{tenant_sessions}",
+            tuple(sessions_params),
         ).fetchone()["total"]
     )
     by_channel = {
         str(row["channel"]): int(row["total"])
         for row in conn.execute(
             "SELECT channel, COUNT(*) AS total FROM sessions "
-            "WHERE role = 'client' AND created_at >= ? GROUP BY channel ORDER BY channel",
-            (since,),
+            f"WHERE role = 'client' AND created_at >= ?{tenant_sessions} "
+            "GROUP BY channel ORDER BY channel",
+            tuple(sessions_params),
         ).fetchall()
     }
     with_cart = int(
         conn.execute(
             "SELECT COUNT(*) AS total FROM sessions s WHERE s.role = 'client' "
-            "AND s.created_at >= ? AND ("
+            "AND s.created_at >= ? "
+            f"{'AND s.tenant_id = ? ' if tenant_id is not None else ''}AND ("
             "EXISTS (SELECT 1 FROM cart_items ci WHERE ci.session_id = s.session_id) "
-            "OR EXISTS (SELECT 1 FROM orders o WHERE o.session_id = s.session_id))",
-            (since,),
+            "OR EXISTS (SELECT 1 FROM orders o WHERE o.session_id = s.session_id"
+            f"{' AND o.tenant_id = ?' if tenant_id is not None else ''}))",
+            tuple(sessions_params + ([tenant_id] if tenant_id is not None else [])),
         ).fetchone()["total"]
     )
     orders = int(
         conn.execute(
-            "SELECT COUNT(*) AS total FROM orders WHERE created_at >= ?", (since,)
+            "SELECT COUNT(*) AS total FROM orders "
+            f"WHERE created_at >= ?{tenant_orders}",
+            tuple(orders_params),
         ).fetchone()["total"]
     )
     paid_row = conn.execute(
         "SELECT COUNT(*) AS total, COALESCE(SUM(total_rub), 0) AS amount "
-        "FROM orders WHERE created_at >= ? AND status = 'paid'",
-        (since,),
+        "FROM orders WHERE created_at >= ? AND status = 'paid'"
+        f"{tenant_orders}",
+        tuple(orders_params),
     ).fetchone()
     # Отменённые через HITL заказы с исполненным возвратом: деньги пришли,
     # сумма — исходная (до отмены), из заявки.
@@ -85,25 +107,29 @@ def funnel_metrics(conn: sqlite3.Connection, since_hours: float = 24) -> dict[st
         "FROM orders o JOIN order_change_requests r ON r.order_id = o.order_id "
         "WHERE o.created_at >= ? AND o.status = 'cancelled' "
         "AND r.kind = 'cancel' AND r.status = 'executed' "
-        "AND r.yookassa_refund_id IS NOT NULL",
-        (since,),
+        "AND r.yookassa_refund_id IS NOT NULL"
+        f"{' AND o.tenant_id = ?' if tenant_id is not None else ''}",
+        tuple(orders_params),
     ).fetchone()
     paid_orders = int(paid_row["total"]) + int(cancelled_row["total"])
     deposits_row = conn.execute(
         "SELECT COALESCE(SUM(paid_rub), 0) AS amount FROM orders "
-        "WHERE created_at >= ? AND payment_mode = 'deposit'",
-        (since,),
+        "WHERE created_at >= ? AND payment_mode = 'deposit'"
+        f"{tenant_orders}",
+        tuple(orders_params),
     ).fetchone()
     remaining_row = conn.execute(
         "SELECT COALESCE(SUM(remaining_rub), 0) AS amount FROM orders "
-        "WHERE created_at >= ? AND status = 'paid'",
-        (since,),
+        "WHERE created_at >= ? AND status = 'paid'"
+        f"{tenant_orders}",
+        tuple(orders_params),
     ).fetchone()
     pending_orders = int(
         conn.execute(
             "SELECT COUNT(*) AS total FROM orders "
-            "WHERE created_at >= ? AND status = 'pending_payment'",
-            (since,),
+            "WHERE created_at >= ? AND status = 'pending_payment'"
+            f"{tenant_orders}",
+            tuple(orders_params),
         ).fetchone()["total"]
     )
     return {
@@ -184,16 +210,25 @@ def external_call_stats(conn: sqlite3.Connection, since_hours: float = 24) -> di
     }
 
 
-def unpaid_orders(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """Заказы в ожидании оплаты с платежом ЮKassa и признаком напоминания."""
+def unpaid_orders(
+    conn: sqlite3.Connection, tenant_id: str | None = None
+) -> list[dict[str, Any]]:
+    """Заказы в ожидании оплаты с платежом ЮKassa и признаком напоминания.
+
+    `tenant_id` ограничивает список заказами одного магазина.
+    """
+    tenant_clause = " AND o.tenant_id = ?" if tenant_id is not None else ""
+    params: tuple[Any, ...] = (tenant_id,) if tenant_id is not None else ()
     rows = conn.execute(
         "SELECT o.order_id, o.session_id, o.total_rub, o.created_at, "
         "o.confirmation_url, o.payment_status, r.sent_at AS last_reminder_at, "
         "s.client_name AS client_name, s.client_contact AS client_contact "
         "FROM orders o LEFT JOIN reminders r ON r.order_id = o.order_id "
         "LEFT JOIN sessions s ON s.session_id = o.session_id "
-        "WHERE o.status = 'pending_payment' AND o.yookassa_payment_id IS NOT NULL "
-        "ORDER BY o.created_at ASC, o.rowid ASC"
+        "WHERE o.status = 'pending_payment' AND o.yookassa_payment_id IS NOT NULL"
+        f"{tenant_clause} "
+        "ORDER BY o.created_at ASC, o.rowid ASC",
+        params,
     ).fetchall()
     return [
         {
@@ -212,13 +247,32 @@ def unpaid_orders(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     ]
 
 
-def queue_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """Строки очереди платежей, где менеджер должен помочь со ссылкой."""
-    rows = conn.execute(
-        "SELECT id, session_id, order_id, amount_rub, description, created_at, "
-        "status, last_error FROM pending_payment_queue WHERE status = 'queued' "
-        "ORDER BY created_at ASC, id ASC"
-    ).fetchall()
+def queue_rows(
+    conn: sqlite3.Connection, tenant_id: str | None = None
+) -> list[dict[str, Any]]:
+    """Строки очереди платежей, где менеджер должен помочь со ссылкой.
+
+    `tenant_id` ограничивает очередь одним магазином: заказ или сессия
+    строки должны принадлежать этому тенанту.
+    """
+    if tenant_id is None:
+        rows = conn.execute(
+            "SELECT id, session_id, order_id, amount_rub, description, created_at, "
+            "status, last_error FROM pending_payment_queue WHERE status = 'queued' "
+            "ORDER BY created_at ASC, id ASC"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT q.id, q.session_id, q.order_id, q.amount_rub, q.description, "
+            "q.created_at, q.status, q.last_error "
+            "FROM pending_payment_queue q "
+            "LEFT JOIN orders o ON o.order_id = q.order_id "
+            "LEFT JOIN sessions s ON s.session_id = q.session_id "
+            "WHERE q.status = 'queued' "
+            "AND COALESCE(o.tenant_id, s.tenant_id) = ? "
+            "ORDER BY q.created_at ASC, q.id ASC",
+            (tenant_id,),
+        ).fetchall()
     return [
         {
             "id": int(row["id"]),
@@ -238,6 +292,7 @@ def reconcile_orders_with_yookassa(
     conn: sqlite3.Connection,
     payments_items: list[dict[str, Any]] | None,
     since_hours: float = 24,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Сверка локальных заказов с выборкой платежей MCP для РОПа.
 
@@ -252,10 +307,12 @@ def reconcile_orders_with_yookassa(
     оплаченных заказов. Активные резервы — из `stock_reservations`.
     """
     since = _since_iso(since_hours)
+    tenant_clause = " AND tenant_id = ?" if tenant_id is not None else ""
+    orders_params: tuple[Any, ...] = (since, tenant_id) if tenant_id is not None else (since,)
     rows = conn.execute(
         "SELECT order_id, yookassa_payment_id, status, payment_mode, paid_rub, "
-        "remaining_rub, ms_sync_status FROM orders WHERE created_at >= ?",
-        (since,),
+        f"remaining_rub, ms_sync_status FROM orders WHERE created_at >= ?{tenant_clause}",
+        orders_params,
     ).fetchall()
     local_by_payment: dict[str, dict[str, Any]] = {}
     local_without_payment: list[str] = []
@@ -281,6 +338,19 @@ def reconcile_orders_with_yookassa(
     matched: list[str] = []
     unlinked: list[dict[str, Any]] = []
     if payments_items is not None:
+        # Аккаунт ЮKassa общий на демо-стенд: платёж соседнего магазина —
+        # не «платёж без заказа» этого магазина. Исключаем чужие id, иначе
+        # счётчик вводил бы РОПа в заблуждение.
+        foreign_payments: set[str] = set()
+        if tenant_id is not None:
+            foreign_payments = {
+                str(row["yookassa_payment_id"])
+                for row in conn.execute(
+                    "SELECT yookassa_payment_id FROM orders "
+                    "WHERE tenant_id IS NOT ? AND yookassa_payment_id IS NOT NULL",
+                    (tenant_id,),
+                ).fetchall()
+            }
         seen: set[str] = set()
         for item in payments_items:
             if not isinstance(item, dict):
@@ -289,7 +359,7 @@ def reconcile_orders_with_yookassa(
             if payment_id in local_by_payment:
                 matched.append(payment_id)
                 seen.add(payment_id)
-            else:
+            elif payment_id not in foreign_payments:
                 unlinked.append(item)
         payment_missing = [
             payment_id
@@ -297,10 +367,19 @@ def reconcile_orders_with_yookassa(
             if payment_id not in seen
         ]
 
+    reservation_filter = ""
+    reservation_params: tuple[Any, ...] = (utc_now_iso(),)
+    if tenant_id is not None:
+        reservation_filter = (
+            " AND EXISTS (SELECT 1 FROM orders o "
+            "WHERE o.order_id = r.order_id AND o.tenant_id = ?)"
+        )
+        reservation_params = (utc_now_iso(), tenant_id)
     reservations = conn.execute(
         "SELECT COUNT(*) AS total, COALESCE(SUM(pieces), 0) AS pieces "
-        "FROM stock_reservations WHERE status = 'active' AND expires_at > ?",
-        (utc_now_iso(),),
+        "FROM stock_reservations r "
+        f"WHERE r.status = 'active' AND r.expires_at > ?{reservation_filter}",
+        reservation_params,
     ).fetchone()
     return {
         "period_hours": since_hours,

@@ -1134,9 +1134,22 @@ class SqliteChangeRequestAdapter:
             ).fetchall()
         return [_row_to_change_request(row) for row in rows]
 
-    def list_all(self) -> list[ChangeRequest]:
-        """Все заявки, новые первыми."""
-        return self.list_for_session()
+    def list_all(self, tenant_id: str | None = None) -> list[ChangeRequest]:
+        """Все заявки, новые первыми; при `tenant_id` — только этого магазина.
+
+        Tenant заявки определяется её заказом (`orders.tenant_id`): так
+        панель одного магазина не показывает заявки соседнего.
+        """
+        if tenant_id is None:
+            return self.list_for_session()
+        rows = self._conn.execute(
+            "SELECT r.* FROM order_change_requests r "
+            "JOIN orders o ON o.order_id = r.order_id "
+            "WHERE o.tenant_id = ? "
+            "ORDER BY r.created_at DESC, r.rowid DESC",
+            (tenant_id,),
+        ).fetchall()
+        return [_row_to_change_request(row) for row in rows]
 
 
 class SqliteAuditLog:
@@ -1597,6 +1610,24 @@ class SqliteEscalationAdapter:
                 "SELECT * FROM escalations WHERE status = 'open' AND tenant_id = ? "
                 "ORDER BY created_at DESC, rowid DESC",
                 (tenant_id,),
+            ).fetchall()
+        return [_row_to_escalation(row) for row in rows]
+
+    def list_by_status(
+        self, status: str, tenant_id: str | None = None
+    ) -> list[Escalation]:
+        """Эскалации с указанным статусом; при `tenant_id` — одного магазина."""
+        if tenant_id is None:
+            rows = self._conn.execute(
+                "SELECT * FROM escalations WHERE status = ? "
+                "ORDER BY created_at DESC, rowid DESC",
+                (status,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM escalations WHERE status = ? AND tenant_id = ? "
+                "ORDER BY created_at DESC, rowid DESC",
+                (status, tenant_id),
             ).fetchall()
         return [_row_to_escalation(row) for row in rows]
 
