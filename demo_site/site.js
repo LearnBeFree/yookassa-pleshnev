@@ -167,9 +167,7 @@
     'THERMO': '08-lumber-thermo.jpg'
   };
 
-  /* Маппинг для «ГранитПро» заведён заранее: файлов ещё нет, поэтому карточки
-   * плитки рисуются SVG. Когда фото появятся — достаточно снять гейт в
-   * `imageFor`. */
+  /* Фото каталога «ГранитПро»: керамогранит, услуги и расходники. */
   var TILE_IMAGES = {
     'TILE-600-600': '09-tiles-matte-600.jpg',
     'TILE-600-1200': '10-tiles-rect-1200.jpg',
@@ -181,12 +179,7 @@
   };
 
   function imageFor(tenantId, sku) {
-    if (tenantId === 'tiles') {
-      /* Фото ГранитПро пока нет — карточки остаются SVG. TILE_IMAGES
-       * держим готовым маппингом для будущих файлов. */
-      return null;
-    }
-    var file = LUMBER_IMAGES[sku];
+    var file = tenantId === 'tiles' ? TILE_IMAGES[sku] : LUMBER_IMAGES[sku];
     if (!file) return null;
     return '/demo/images/' + file;
   }
