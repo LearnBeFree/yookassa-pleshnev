@@ -73,7 +73,7 @@ def test_load_settings_from_env_file(tmp_path: Path) -> None:
     assert settings.llm_primary_model == "primary-model"
     assert settings.llm_fallback_model == "fallback-model"
     assert settings.polza_base_url == "https://polza.ai/api/v1"
-    assert settings.yookassa_mcp_url == "https://mcp.yookassa.ru"
+    assert settings.yookassa_mcp_url == "https://mcp.yookassa.ru/hackathon"
     assert settings.db_path.name == "app.db"
     assert settings.db_path.parent.name == "data"
     assert settings.catalog_path.name == "catalog.json"

@@ -11,6 +11,22 @@ from app.catalog import Catalog, LumberItem, PieceGood, Service
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "catalog.json"
 
 
+@pytest.fixture(autouse=True)
+def _fast_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не спать реальные секунды backoff в тестах ретраев.
+
+    Число попыток, fail-closed и dedup-сверка остаются настоящими: обнуляются
+    только паузы между попытками (`asyncio.sleep(0)` сохраняет порядок событий
+    в event loop). `moysklad_client` не патчим: его тесты сами подменяют sleep
+    и проверяют значения backoff.
+    """
+    from app import mcp_client, yookassa_rest
+
+    monkeypatch.setattr(mcp_client, "BACKOFF_SECONDS", (0.0, 0.0))
+    monkeypatch.setattr(mcp_client, "DEDUP_LAG_SECONDS", 0.0)
+    monkeypatch.setattr(yookassa_rest, "BACKOFF_SECONDS", (0.0, 0.0))
+
+
 @pytest.fixture(scope="session")
 def catalog() -> Catalog:
     return Catalog.load(CONFIG_PATH)

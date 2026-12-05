@@ -34,7 +34,7 @@ DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
 )
 
 DEFAULT_POLZA_BASE_URL = "https://polza.ai/api/v1"
-DEFAULT_YOOKASSA_MCP_URL = "https://mcp.yookassa.ru"
+DEFAULT_YOOKASSA_MCP_URL = "https://mcp.yookassa.ru/hackathon"
 DEFAULT_YOOKASSA_API_BASE_URL = "https://api.yookassa.ru/v3"
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
