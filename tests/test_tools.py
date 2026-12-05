@@ -589,6 +589,8 @@ async def test_save_client_contact_result_is_masked(
         "8 досок по 2500 итого 20000 плюс 7 крепежей",
         "7 шт артикул 1234567890",
         "7 6000 150 450",
+        "артикул 8 123 456 78 90",
+        "12 м², 8 600 150 45 67",
     ],
 )
 def test_extract_contact_ignores_plain_numbers(text: str) -> None:
@@ -602,7 +604,11 @@ def test_extract_contact_ignores_plain_numbers(text: str) -> None:
         ("Иван, телефон +7 916 555-12-34", "+79165551234"),
         ("тел.: 8 (916) 555-12-34", "+79165551234"),
         ("+79165551234 доб. 5", "+79165551234"),
+        ("8 916 555 12 34 (ватсап)", "+79165551234"),
+        ("8 916 555-12-34 или 8 916 555-12-35", "+79165551234"),
+        ("+7 (812) 555-12-34", "+78125551234"),
         ("почта ivan@mail.ru,", "ivan@mail.ru"),
+        ("почта (ivan@mail.ru)", "ivan@mail.ru"),
     ],
 )
 def test_extract_contact_finds_contact_in_sentence(text: str, expected: str) -> None:

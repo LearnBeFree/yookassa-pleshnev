@@ -6,8 +6,9 @@
 2. На сервере, в каталоге клона:
 
    ```bash
+   git clone <repo> /opt/<repo> && cd /opt/<repo>
    scp .env root@<ip>:/opt/<repo>/.env && chmod 600 /opt/<repo>/.env
-   cp deploy/vps/docker-compose.override.yml docker-compose.override.yml
+   cp deploy/vps/docker-compose.override.yml docker-compose.override.yml  # рядом с корневым compose
    echo 'DEMO_DOMAIN=<домен>' >> .env
    docker compose up -d --build
    ```

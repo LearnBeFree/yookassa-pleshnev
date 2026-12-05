@@ -64,14 +64,14 @@ def progress_label(tool_name: str) -> str:
 
 
 _CONTACT_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
-# Кандидат в телефон: ведущая 7/8 и 10 цифр, разделённых пробелами,
-# дефисами или скобками. Дальше форма проверяется строго по группам
-# (1-3-3-2-2 или 3-3-2-2), чтобы набор чисел через пробел не считался
-# телефоном: «7 6000 150 450» контактом не является.
-_CONTACT_PHONE_RE = re.compile(r"\+?[78][\d\s\-()]{10,18}")
-_PHONE_STRICT_RE = re.compile(
-    r"^\+?[78][\s\-()]{0,2}\d{3}[\s\-()]{0,2}\d{3}"
-    r"[\s\-()]{0,2}\d{2}[\s\-()]{0,2}\d{2}$"
+# Телефон ищется сразу по рисунку 1-3-3-2-2 (3-3-2-2 без ведущей единицы):
+# разделители — пробел, дефис, скобки. Второй цифрой идёт код зоны/оператора
+# (3, 4, 8 или 9), поэтому набор чисел «8 123 456 78 90» или «7 6000 150 450»
+# контактом не становится. Границы по цифрам не дают выхватить часть
+# длинного числа, а поиск по рисунку не глотает пояснение после номера.
+_CONTACT_PHONE_RE = re.compile(
+    r"(?<!\d)\+?[78][\s\-()]{0,2}[3489]\d{2}[\s\-()]{0,2}\d{3}"
+    r"[\s\-()]{0,2}\d{2}[\s\-()]{0,2}\d{2}(?!\d)"
 )
 
 
@@ -88,13 +88,10 @@ def extract_contact(text: str) -> str | None:
     text = text.strip()
     email = _CONTACT_EMAIL_RE.search(text)
     if email:
-        return email.group(0).rstrip(".,;:!?")
+        return email.group(0).strip(".,;:!?()[]«»\"'")
     for match in _CONTACT_PHONE_RE.finditer(text):
-        candidate = match.group(0).strip()
-        if not _PHONE_STRICT_RE.match(candidate):
-            continue
-        digits = re.sub(r"\D", "", candidate)
-        if len(digits) != 11 or digits[0] not in ("7", "8"):
+        digits = re.sub(r"\D", "", match.group(0))
+        if len(digits) != 11:
             continue
         if digits[0] == "8":
             digits = "7" + digits[1:]
