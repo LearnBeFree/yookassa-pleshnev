@@ -188,12 +188,19 @@ def test_calculate_by_units_sq_rounds_up(service: CartService) -> None:
 def test_calculate_by_units_sq_applies_waste(service: CartService) -> None:
     """Площадь без сторон: запас на подрезку применяет сервер, а не модель.
 
-    12 м² доски 4 м: 21.43 → 22 шт; с запасом 10% → 24.2 → 25 шт.
+    12 м² доски 4 м: с запасом 10% берётся 13.2 м² → 23.57 → 24 шт
+    (одно округление вверх, а не 22 шт + 10%).
     """
     result = service.calculate_by_units("DECK-45-140", 12, "sq", length_mm=4000, waste=0.1)
-    assert result["pieces"] == 25
-    assert result["actual_sq"] == pytest.approx(14.0)
-    assert result["total_rub"] == pytest.approx(11250.0)
+    assert result["pieces"] == 24
+    assert result["actual_sq"] == pytest.approx(13.44)
+    assert result["total_rub"] == pytest.approx(10800.0)
+
+
+def test_calculate_by_units_waste_ignored_for_pieces(service: CartService) -> None:
+    """К готовому количеству штук запас на подрезку не применяется."""
+    result = service.calculate_by_units("DECK-45-140", 10, "pi", length_mm=4000, waste=0.1)
+    assert result["pieces"] == 10
 
 
 def test_calculate_by_units_rejects_bad_waste(service: CartService) -> None:

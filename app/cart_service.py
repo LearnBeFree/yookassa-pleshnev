@@ -514,11 +514,11 @@ class CartService:
             if from_unit is Unit.PI:
                 pieces = ceil_exact(value)
             else:
-                pieces = pieces_ceil(value, from_unit, dims)
-            # Запас на подрезку имеет смысл только для площади/объёма:
-            # к готовому количеству штук его не применяем.
-            if waste and from_unit is not Unit.PI:
-                pieces = ceil_exact(pieces * (1.0 + waste))
+                # Запас на подрезку — к площади/объёму и одно округление:
+                # 8 м² с запасом 10 % = 8.8 м², а не 23 шт + 10 % = 26 шт.
+                pieces = pieces_ceil(
+                    value * (1.0 + waste) if waste else value, from_unit, dims
+                )
             if not 1 <= pieces <= MAX_PIECES:
                 raise CartValidationError(
                     f"количество должно быть от 1 до {MAX_PIECES} шт, получено {pieces}"
