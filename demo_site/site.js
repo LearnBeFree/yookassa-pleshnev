@@ -378,13 +378,14 @@
     var tenant = activeTenant();
     if (!tenant) return;
     var name = String(tenant.display_name || tenant.brand_name || '');
+    var shortName = String(tenant.brand_name || tenant.display_name || '');
     var tagline = String(tenant.tagline || '');
     var brand = document.getElementById('site-brand-name');
     var footer = document.getElementById('site-brand-footer');
     var headline = document.getElementById('site-headline');
     var sub = document.getElementById('site-tagline');
-    if (brand && name) brand.textContent = name;
-    if (footer && name) footer.textContent = name;
+    if (brand && shortName) brand.textContent = shortName;
+    if (footer && shortName) footer.textContent = shortName;
     if (headline && name) headline.textContent = name;
     if (sub && tagline) sub.textContent = tagline;
     document.title = 'Овернайт · ' + (name || 'Магазин') + (tagline ? ' — ' + tagline : '');
@@ -404,30 +405,16 @@
   }
 
   function demoChips(tenant) {
-    var zoneChip = null;
-    var zones = Array.isArray(tenant.delivery_zones) ? tenant.delivery_zones : [];
-    for (var i = 0; i < zones.length; i++) {
-      if (zones[i] && zones[i].zone_id && zones[i].zone_id !== 'pickup') {
-        zoneChip = 'Доставьте в ' + String(zones[i].name || zones[i].zone_id);
-        break;
-      }
-    }
     if (tenant.tenant_id === 'tiles') {
-      var tileChips = [
-        'Рассчитайте керамогранит 60×60 см (TILE-600-600) на пол 4×3 м, шов 2 мм, запас 10%',
-        'Нужна резка и раскладка керамогранита',
-        'Хочу оплатить депозитом 20%'
+      return [
+        'Рассчитайте керамогранит на пол 4×3 м, шов 2 мм, запас 10%',
+        'Нужна резка и раскладка керамогранита'
       ];
-      if (zoneChip) tileChips.push(zoneChip);
-      return tileChips;
     }
-    var lumberChips = [
-      'Посчитайте террасу 4×3 м из доски 45×140 мм (DECK-45-140) с покраской',
-      'Сколько стоит покраска?',
-      'Хочу оплатить депозитом 20%'
+    return [
+      'Посчитайте заказ по размерам с допуслугой',
+      'Сколько стоит покраска?'
     ];
-    if (zoneChip) lumberChips.push(zoneChip);
-    return lumberChips;
   }
 
   function renderScenario() {
@@ -706,12 +693,10 @@
     var info = moscowNow();
     clock.textContent = info.label + ' МСК';
     if (info.open) {
-      text.textContent =
-        'Отдел продаж на связи — ИИ-продавец отвечает сразу';
+      text.textContent = 'Отдел продаж на связи — ответим в чате';
     } else {
       text.textContent =
-        'Отдел продаж сейчас не работает (пн–пт 10:00–18:00 МСК). ' +
-        'Отвечает ИИ-продавец Овернайт: посчитает, оформит заказ и примет оплату';
+        'Отдел продаж закрыт (пн–пт 10:00–18:00 МСК). Расчёт и бронь — в чате';
     }
     if (badge) {
       badge.dataset.state = info.open ? 'open' : 'closed';

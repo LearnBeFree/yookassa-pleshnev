@@ -58,38 +58,43 @@ body {
 /* --- шапка --- */
 .header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 14px;
-  background: var(--accent);
+  padding: 10px 14px;
+  /* Нейтральная тёмная шапка: чат не выглядит чужим рекламным блоком
+   * поверх палитры витрины. */
+  background: #1d2531;
   color: #fff;
   flex: 0 0 auto;
 }
 
 .header-title {
   font-weight: 600;
-  font-size: 15px;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 
 
 .header-actions {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
+  flex-direction: row;
+  align-items: center;
   gap: 6px;
   flex: 0 0 auto;
 }
 
 #escalate-btn {
   font-size: 11px;
-  padding: 5px 7px;
+  padding: 4px 7px;
 }
 
 .icon-btn {
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.1);
   color: #fff;
   border-radius: 8px;
   font-size: 12px;
@@ -99,7 +104,18 @@ body {
 }
 
 .icon-btn:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* «Новый диалог» — второстепенное действие: не спорит с «Позвать менеджера». */
+#new-dialog {
+  border-color: transparent;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.78);
+}
+#new-dialog:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
 }
 
 
@@ -386,6 +402,45 @@ body {
   color: var(--muted);
 }
 
+.order-line .order-status {
+  margin-left: auto;
+}
+
+/* Состав оформленного заказа: позиции из снимка заказа. */
+.order-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+.order-item-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.order-item-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.order-item-sum {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.order-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .order-status {
   font-weight: 600;
 }
@@ -420,6 +475,9 @@ body {
   padding: 6px 10px;
   font-size: 12.5px;
   cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
 }
 
 .mini-btn:hover {
@@ -493,6 +551,25 @@ body {
 .save-btn:disabled {
   background: #c3d6ee;
   cursor: not-allowed;
+}
+
+.contact-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.contact-close {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 12.5px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.contact-close:hover {
+  color: var(--ink);
 }
 
 .contact-note {
@@ -654,17 +731,25 @@ body {
 .cart-footer {
   flex: 0 0 auto;
   border-top: 1px solid var(--line);
-  padding: 12px 14px;
+  padding: 10px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   background: #fff;
 }
 
-.cart-total {
+.cart-totals {
   display: flex;
   flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cart-total-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
 }
 
 .cart-total-label {
@@ -673,8 +758,19 @@ body {
 }
 
 .cart-total-value {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.cart-total-row.is-due .cart-total-label {
+  color: var(--accent-dark);
+  font-weight: 600;
+}
+
+.cart-total-row.is-due .cart-total-value {
+  font-size: 17px;
+  font-weight: 700;
 }
 
 .pay-btn {

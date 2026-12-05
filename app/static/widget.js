@@ -65,9 +65,18 @@
     'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
     '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v7A2.5 ' +
     "2.5 0 0 1 17.5 15H10l-4.2 3.4A1 1 0 0 1 4 17.6V5.5Z\" fill=\"#fff\"/>" +
-    '<circle cx="9" cy="9" r="1.15" fill="#0070F0"/>' +
-    '<circle cx="12.5" cy="9" r="1.15" fill="#0070F0"/>' +
-    '<circle cx="16" cy="9" r="1.15" fill="#0070F0"/></svg>';
+    '<circle cx="9" cy="9" r="1.15" fill="#1d2531"/>' +
+    '<circle cx="12.5" cy="9" r="1.15" fill="#1d2531"/>' +
+    '<circle cx="16" cy="9" r="1.15" fill="#1d2531"/></svg>';
+
+  /* Тот же лаунчер в открытом состоянии превращается в «свернуть»: у окна
+   * нет отдельного крестика, и кнопка остаётся единственным понятным
+   * способом закрыть чат. */
+  var CLOSE_ICON =
+    '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" ' +
+    'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+    '<path d="M6 6l12 12M18 6L6 18" stroke="#fff" stroke-width="2.2" ' +
+    'stroke-linecap="round"/></svg>';
 
   function injectStyles() {
     if (document.getElementById("lumber-widget-styles")) {
@@ -78,14 +87,14 @@
     style.textContent =
       "#lumber-widget-btn{position:fixed;right:24px;bottom:24px;width:56px;" +
       "height:56px;border-radius:50%;border:none;padding:0;cursor:pointer;" +
-      "background:#0070F0;color:#fff;display:flex;align-items:center;" +
-      "justify-content:center;box-shadow:0 8px 24px rgba(0,40,110,.28);" +
+      "background:#1d2531;color:#fff;display:flex;align-items:center;" +
+      "justify-content:center;box-shadow:0 8px 24px rgba(15,25,40,.28);" +
       "z-index:" +
       Z +
-      ";transition:transform .18s ease,box-shadow .18s ease}" +
+      ";transition:transform .18s ease,box-shadow .18s ease,background .18s ease}" +
       "#lumber-widget-btn:hover{transform:translateY(-2px);" +
-      "box-shadow:0 12px 30px rgba(0,40,110,.34)}" +
-      "#lumber-widget-btn:focus-visible{outline:3px solid #9cc4f7;" +
+      "box-shadow:0 12px 30px rgba(15,25,40,.34);background:#2a3444}" +
+      "#lumber-widget-btn:focus-visible{outline:3px solid #9aa7ba;" +
       "outline-offset:3px}" +
       "#lumber-widget-badge{position:absolute;top:-4px;right:-4px;min-width:20px;" +
       "height:20px;border-radius:10px;background:#e5484d;color:#fff;" +
@@ -144,6 +153,10 @@
     if (button) {
       button.setAttribute("aria-expanded", isOpen ? "true" : "false");
       button.setAttribute("aria-label", isOpen ? "Закрыть чат" : "Открыть чат");
+      button.innerHTML = isOpen ? CLOSE_ICON : ICON;
+      if (badge) {
+        button.appendChild(badge);
+      }
     }
   }
 

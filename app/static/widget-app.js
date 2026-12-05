@@ -42,6 +42,7 @@
   var orderCardEl = document.getElementById("order-card");
   var cartListEl = document.getElementById("cart-list");
   var cartTotalEl = document.getElementById("cart-total");
+  var cartDueEl = document.getElementById("cart-due");
   var checkoutBtn = document.getElementById("checkout-btn");
   var tabChat = document.getElementById("tab-chat");
   var tabCart = document.getElementById("tab-cart");
@@ -59,11 +60,13 @@
   var contactValue = document.getElementById("contact-value");
   var contactSave = document.getElementById("contact-save");
   var contactSavedEl = document.getElementById("contact-saved");
+  var contactClose = document.getElementById("contact-close");
   var newDialogBtn = document.getElementById("new-dialog");
   var brandEl = document.getElementById("widget-brand");
   var escalateBtn = document.getElementById("escalate-btn");
   var paymentModeEl = document.getElementById("payment-mode");
   var deliveryModeEl = document.getElementById("delivery-mode");
+  var orderPrefsEl = document.getElementById("order-prefs");
   var cartReservationEl = document.getElementById("cart-reservation");
 
   var state = {
@@ -160,7 +163,9 @@
     if (!isFinite(n)) {
       n = 0;
     }
-    return moneyFmt.format(n) + " ₽";
+    /* Целые суммы без копеек: «3 000 ₽» читается быстрее, чем «3 000,00 ₽». */
+    var text = Number.isInteger(n) ? wholeMoneyFmt.format(n) : moneyFmt.format(n);
+    return text + " ₽";
   }
 
   function fmtQty(value) {
@@ -465,6 +470,30 @@
 
   /* --- безопасный рендер текста с лёгким markdown ---------------------- */
 
+  /* Сервер и модель иногда приносят внутренние идентификаторы и артикулы.
+   * Показываем их человеческим языком: длинный UUID — коротким номером,
+   * артикул в скобках и эмодзи-разметку убираем. Транскрипт и сравнение
+   * сообщений работают с исходным текстом, меняется только отображение. */
+  var LONG_UUID_RE = /\b[0-9a-f]{32}\b/gi;
+  var SKU_IN_PARENS_RE = /\s*\([A-Z]{2,}-[A-Z0-9]+(?:-[A-Z0-9]+)*\)/g;
+  var BARE_SKU_RE =
+    /\b(?:DECK|PLANED|BEAM|SCREW|PAINT|ANTISEPTIC|BRUSHING|THERMO|TILE|GLUE|GROUT|LEVEL)-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/g;
+  var EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu;
+
+  function displayText(text) {
+    var out = String(text == null ? "" : text);
+    out = out.replace(LONG_UUID_RE, function (uuid) {
+      return uuid.slice(0, 8);
+    });
+    out = out.replace(SKU_IN_PARENS_RE, "");
+    out = out.replace(BARE_SKU_RE, "");
+    out = out.replace(EMOJI_RE, "");
+    out = out.replace(/депозит\s+20\s*%/gi, "депозит");
+    out = out.replace(/[ \t]{2,}/g, " ");
+    out = out.replace(/[ \t]+([.,;:!?])/g, "$1");
+    return out;
+  }
+
   var URL_RE = /https?:\/\/[^\s<>"']+/g;
 
   function isHttpUrl(raw) {
@@ -660,7 +689,8 @@
       wrap.appendChild(authorNode());
     }
     var bubble = el("div", "msg-bubble");
-    renderRichText(bubble, text);
+    var shown = role === "user" ? text : displayText(text);
+    renderRichText(bubble, shown);
     wrap.appendChild(bubble);
     return wrap;
   }
@@ -1072,7 +1102,11 @@
       "order-status " + (ORDER_STATUS_CLASS[raw] || ORDER_STATUS_UNKNOWN_CLASS)
     );
     if (raw === "paid") {
-      node.textContent = "Оплачен · " + fmtMoney(order.total_rub);
+      /* Частичный депозит не называется «оплачен»: заказ закрыт по
+       * предоплате, остаток ещё ждёт своего часа. */
+      var remaining = Number(order.remaining_rub);
+      node.textContent =
+        isFinite(remaining) && remaining > 0 ? "Депозит оплачен" : "Оплачен";
     } else {
       node.textContent = label;
     }
@@ -1167,11 +1201,14 @@
     var headline = el("div", "order-line");
     headline.appendChild(el("span", "order-label", "Заказ " + shortId(order.order_id)));
     headline.appendChild(orderStatusNode(order));
-    if (order.status !== "paid") {
-      headline.appendChild(el("span", "order-label", fmtMoney(order.total_rub)));
-    }
     orderCardEl.appendChild(headline);
 
+    var composition = orderCompositionNode(order);
+    if (composition) {
+      orderCardEl.appendChild(composition);
+    }
+
+    orderCardEl.appendChild(orderModesNode(order));
     orderCardEl.appendChild(orderBreakdownNode(order));
 
     var badges = orderBadges(order);
@@ -1234,7 +1271,13 @@
 
   function shortId(value) {
     var text = String(value || "");
-    return text.length > 8 ? text.slice(0, 8) : text;
+    if (!text) {
+      return text;
+    }
+    if (/^[0-9a-f]{24,}$/i.test(text)) {
+      return text.slice(0, 8);
+    }
+    return text;
   }
 
   function syncPayment(orderId) {
@@ -1267,11 +1310,77 @@
     return snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
   }
 
+  /* Оформленный заказ блокирует правку корзины: иначе количество и состав
+   * разъедутся с уже созданным заказом и ссылкой на оплату. */
+  function activeOrder() {
+    var order = latestOrder(state.orders);
+    if (!order) {
+      return null;
+    }
+    var status = String(order.status || "");
+    return status === "pending_payment" || status === "paid" ? order : null;
+  }
+
+  /* Сумма к списанию прямо сейчас: полная или депозит с учётом минимума
+   * магазина. Считаем по позициям корзины — так же, как сервер. */
+  function payableNow(itemsTotal) {
+    var prefs = cartSnapshotPrefs();
+    if (prefs.payment_mode !== "deposit") {
+      return itemsTotal;
+    }
+    var tenant = currentTenant();
+    var percent = tenant && tenant.deposit_percent != null
+      ? Number(tenant.deposit_percent)
+      : 0.2;
+    if (!isFinite(percent) || percent <= 0) {
+      percent = 0.2;
+    }
+    var min = tenant && tenant.deposit_min_rub != null
+      ? Number(tenant.deposit_min_rub)
+      : 3000;
+    if (!isFinite(min) || min < 0) {
+      min = 3000;
+    }
+    var deposit = Math.max(min, Math.round(itemsTotal * percent * 100) / 100);
+    return Math.min(itemsTotal, deposit);
+  }
+
+  /* Сколько нужно заплатить прямо сейчас по уже созданному заказу:
+   * депозит или полная сумма до оплаты и остаток после неё. */
+  function amountDueNow(order) {
+    if (!order) {
+      return 0;
+    }
+    var status = String(order.status || "");
+    if (status === "paid") {
+      var remaining = Number(order.remaining_rub);
+      return isFinite(remaining) && remaining > 0 ? remaining : 0;
+    }
+    var total = Number(order.total_rub);
+    if (!isFinite(total)) {
+      total = 0;
+    }
+    if (String(order.payment_mode || "full") === "deposit") {
+      var deposit = Number(order.deposit_rub);
+      if (isFinite(deposit) && deposit > 0) {
+        return Math.min(total, deposit);
+      }
+    }
+    return total;
+  }
+
   function applyCart(snapshot) {
     state.cartSnapshot = snapshot || null;
     state.cartJson = JSON.stringify(snapshot || null);
     var items = cartItems(snapshot);
     var total = snapshot && snapshot.total_rub ? Number(snapshot.total_rub) : 0;
+    var prefs = cartSnapshotPrefs();
+    var delivery =
+      prefs.delivery_mode === "delivery" &&
+      isFinite(Number(prefs.delivery_estimate_rub))
+        ? Number(prefs.delivery_estimate_rub)
+        : 0;
+    var locked = !!activeOrder();
 
     cartListEl.textContent = "";
     if (!items.length) {
@@ -1280,18 +1389,41 @@
       );
     } else {
       for (var i = 0; i < items.length; i += 1) {
-        cartListEl.appendChild(buildCartItem(items[i]));
+        cartListEl.appendChild(buildCartItem(items[i], locked));
       }
     }
 
-    cartTotalEl.textContent = fmtMoney(total);
-    checkoutBtn.disabled = items.length === 0;
-    tabCart.textContent = "Корзина · " + items.length + " · " + fmtMoney(total);
+    cartTotalEl.textContent = fmtMoney(total + delivery);
+    if (cartDueEl) {
+      cartDueEl.textContent = locked && activeOrder()
+        ? fmtMoney(amountDueNow(activeOrder()))
+        : fmtMoney(payableNow(total));
+    }
+
+    if (locked) {
+      /* После оформления корзина — только для просмотра, дальше ведёт вкладка
+       * «Заказ»; повторно создавать заказ из тех же позиций не нужно. */
+      checkoutBtn.disabled = false;
+      checkoutBtn.textContent = "Перейти к заказу";
+      tabCart.textContent = "Корзина";
+      if (orderPrefsEl) {
+        orderPrefsEl.classList.add("is-hidden");
+      }
+    } else {
+      checkoutBtn.disabled = items.length === 0;
+      checkoutBtn.textContent = "Оформить оплату";
+      tabCart.textContent = items.length
+        ? "Корзина · " + items.length + " · " + fmtMoney(total)
+        : "Корзина";
+      if (orderPrefsEl) {
+        orderPrefsEl.classList.remove("is-hidden");
+      }
+    }
     renderOrderPrefs();
     renderCartReservation();
   }
 
-  function buildCartItem(item) {
+  function buildCartItem(item, locked) {
     var line = item.line || {};
     var row = el("div", "cart-item");
 
@@ -1315,10 +1447,12 @@
 
     if (item.kind === "service") {
       if (item.parent_sku) {
-        row.appendChild(
-          el("div", "service-tag", "услуга к доске " + item.parent_sku)
-        );
+        row.appendChild(el("div", "service-tag", "К основной позиции"));
       }
+    }
+
+    if (locked) {
+      return row;
     }
 
     var controls = el("div", "cart-item-controls");
@@ -1512,6 +1646,48 @@
     return row;
   }
 
+  function orderCompositionNode(order) {
+    var items = safeArray(order.items);
+    if (!items.length) {
+      return null;
+    }
+    var box = el("div", "order-items");
+    items.forEach(function (item) {
+      var line = item.line || {};
+      var row = el("div", "order-item-row");
+      var name = String(line.description || item.sku || "Позиция");
+      row.appendChild(el("span", "order-item-name", name));
+      row.appendChild(el("span", "order-item-sum", fmtMoney(line.amount)));
+      box.appendChild(row);
+    });
+    return box;
+  }
+
+  /* Режим оплаты и способ получения — условие сделки, а не мелочь. */
+  function orderModesNode(order) {
+    var box = el("div", "order-modes");
+    box.appendChild(
+      el(
+        "span",
+        "",
+        String(order.payment_mode || "full") === "deposit"
+          ? "Оплата: депозит"
+          : "Оплата: полностью"
+      )
+    );
+    box.appendChild(el("span", "", deliveryShortLabel(order)));
+    return box;
+  }
+
+  function deliveryShortLabel(order) {
+    if (String(order.delivery_mode || "pickup") !== "delivery") {
+      return "Получение: самовывоз";
+    }
+    var zone = findZone(currentTenant(), order.delivery_zone);
+    var name = zone ? String(zone.name) : String(order.delivery_zone || "доставка");
+    return "Получение: доставка · " + name;
+  }
+
   function orderBreakdownNode(order) {
     var box = el("div", "order-breakdown");
     var total = Number(order.total_rub);
@@ -1544,26 +1720,18 @@
   function orderMsBadge(order) {
     var status = String(order.ms_sync_status || "not_configured");
     if (status === "synced") {
-      var name = order.ms_order_name ? String(order.ms_order_name) : "";
-      return el(
-        "span",
-        "badge badge-synced",
-        "МойСклад: заказ" + (name ? " " + name : "")
-      );
+      return el("span", "badge badge-synced", "Учтён на складе");
     }
     if (status === "failed") {
       return el(
         "span",
         "badge badge-warn",
-        "МойСклад недоступен — резерв сохранён локально"
+        "Склад: повторная синхронизация"
       );
     }
-    // Без резерва бейдж «Резерв подтверждён локально» не рисуем: он обещал бы
-    // удержание товара, которого за этим заказом нет.
-    if (!order.reservation_expires_at) {
-      return null;
-    }
-    return el("span", "badge badge-neutral", "Резерв подтверждён локально");
+    /* Без подтверждённого складского резерва бейдж не рисуем: он обещал бы
+     * удержание товара, которого за заказом нет. */
+    return null;
   }
 
   function orderReservationBadge(order) {
@@ -1640,46 +1808,23 @@
     badges.forEach(function (badge) {
       cartReservationEl.appendChild(badge);
     });
-    if (String(order.delivery_mode || "pickup") === "delivery") {
-      cartReservationEl.appendChild(
-        el("span", "pref-hint", deliverySummary(order))
-      );
-    }
   }
 
-  /* Демо-подсказки: ссылаются на реальные SKU каталогов, суммы считает
-   * серверный калькулятор — в тексте чисел нет. */
+  /* Демо-подсказки: только вопросы, которые ведут к расчёту. Оплата и
+   * доставка обсуждаются в диалоге, а не чипами на пустом старте. */
   function quickStartChips(tenantId) {
-    var tenant = findTenant(tenantId);
-    var zoneChip = null;
-    var zones = tenantZones(tenant);
-    for (var i = 0; i < zones.length; i += 1) {
-      var zone = zones[i];
-      if (zone && zone.zone_id && zone.zone_id !== "pickup") {
-        zoneChip = "Доставьте в " + String(zone.name || zone.zone_id);
-        break;
-      }
-    }
     if (tenantId === "tiles") {
-      var tileChips = [
-        "Рассчитайте керамогранит 60×60 см (TILE-600-600) на пол 4×3 м, шов 2 мм, запас 10%",
+      return [
+        "Посчитайте керамогранит на пол по размерам",
         "Нужна резка и раскладка керамогранита",
-        "Хочу оплатить депозитом 20%",
+        "Какие размеры керамогранита есть?",
       ];
-      if (zoneChip) {
-        tileChips.push(zoneChip);
-      }
-      return tileChips;
     }
-    var lumberChips = [
-      "Посчитайте террасу 4×3 м из доски 45×140 мм (DECK-45-140) с покраской",
+    return [
+      "Посчитайте заказ по размерам с допуслугой",
       "Сколько стоит покраска?",
-      "Хочу оплатить депозитом 20%",
+      "Какие доски есть в наличии?",
     ];
-    if (zoneChip) {
-      lumberChips.push(zoneChip);
-    }
-    return lumberChips;
   }
 
   /* --- контакт -------------------------------------------------------- */
@@ -1689,21 +1834,17 @@
       return;
     }
     var hasContact = !!(state.clientName || state.clientContact);
+    /* Разовое подтверждение не висит над полем ввода постоянно: после
+     * сохранения блок контакта просто убирается с экрана. */
+    contactSavedEl.textContent = "";
+    contactSavedEl.classList.add("is-hidden");
     if (hasContact) {
-      contactSavedEl.textContent = "";
-      /* Без имени и телефона: подтверждение сохранения есть, PII на экране
-       * в свёрнутом блоке не висит. */
-      var chip = el("span", "contact-chip", "Контакт сохранён");
-      contactSavedEl.appendChild(chip);
-      contactSavedEl.classList.remove("is-hidden");
       if (contactToggle) {
         contactToggle.classList.add("is-hidden");
       }
       contactForm.classList.add("is-hidden");
       state.contactRequiredHandled = true;
     } else {
-      contactSavedEl.textContent = "";
-      contactSavedEl.classList.add("is-hidden");
       if (contactToggle) {
         contactToggle.classList.remove("is-hidden");
       }
@@ -1718,14 +1859,17 @@
   }
 
   function updateContactSaveState() {
-    var hasValue = !!(contactName.value.trim() || contactValue.value.trim());
-    contactSave.disabled = !hasValue;
+    /* Для чека нужен телефон или email; имя необязательно. */
+    var hasContact = !!contactValue.value.trim();
+    contactSave.disabled = !hasContact;
   }
 
   function saveContact() {
     var name = contactName.value.trim();
     var contact = contactValue.value.trim();
-    if (!name && !contact) {
+    if (!contact) {
+      showToast("Укажите телефон или email — он нужен для чека");
+      contactValue.focus();
       return;
     }
     /* Пока первый /api/chat в полёте, сессии ещё нет: отправка контакта
@@ -2268,6 +2412,9 @@
     if (nextOrdersJson !== state.ordersJson) {
       state.ordersJson = nextOrdersJson;
       renderOrderCard();
+      /* Оформленный заказ меняет режим корзины (только просмотр), а не её
+       * состав — пересобираем футер и подписи вкладок. */
+      applyCart(state.cartSnapshot);
     }
     /* Новая ссылка на оплату (первый заказ или доплата) — показываем её
      * на отдельной вкладке «Заказ», чтобы окно оплаты не спорило с чатом. */
@@ -2490,6 +2637,10 @@
   }
 
   checkoutBtn.addEventListener("click", function () {
+    if (activeOrder()) {
+      switchTab("order");
+      return;
+    }
     switchTab("chat");
     sendMessage("Корзина верна, оформите оплату");
   });
@@ -2500,6 +2651,12 @@
       contactName.focus();
     }
   });
+  if (contactClose) {
+    contactClose.addEventListener("click", function () {
+      contactForm.classList.add("is-hidden");
+      updateContactSaveState();
+    });
+  }
   contactName.addEventListener("input", updateContactSaveState);
   contactValue.addEventListener("input", updateContactSaveState);
   contactForm.addEventListener("submit", function (event) {

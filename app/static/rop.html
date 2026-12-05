@@ -17,6 +17,12 @@
         </nav>
       </div>
       <div class="stand-bar-right">
+        <div class="stand-actions" aria-label="Управление демо-стендом">
+          <button class="stand-action" type="button" data-action="seed-night">Ночной сид</button>
+          <button class="stand-action" type="button" data-action="tick">Тик автономности</button>
+          <button class="stand-action" type="button" data-action="remind-all">Напомнить всем</button>
+          <button class="stand-action stand-action-danger" type="button" data-action="reset">Сброс БД</button>
+        </div>
         <div class="stand-tenant-switch" id="stand-tenant-switch" role="group" aria-label="Выбор магазина"></div>
       </div>
     </div>
@@ -41,14 +47,10 @@
       <div class="brand">
         <span class="brand-dot"></span>
         <span>Овернайт · панель менеджера</span>
-        <span class="brand-sub">руководитель · ops</span>
+        <span class="brand-sub" id="brand-sub"></span>
         <span class="demo-badge hidden" id="demo-badge" title="Дашборд открыт без ключа: демонстрационный режим, данные синтетические">Демо-режим · синтетические данные</span>
       </div>
       <div class="toolbar">
-        <button class="btn" type="button" data-action="seed-night">Ночной сид</button>
-        <button class="btn" type="button" data-action="tick">Тик автономности</button>
-        <button class="btn" type="button" data-action="remind-all">Напомнить всем</button>
-        <button class="btn btn-danger-ghost" type="button" data-action="reset">Сброс БД</button>
         <label class="toggle"><input type="checkbox" id="auto-refresh" /> <span>Автообновление 10 с</span></label>
         <button class="btn" type="button" data-action="refresh">Обновить</button>
         <button class="btn btn-ghost" type="button" id="logout-btn">Выйти</button>
@@ -60,7 +62,6 @@
     <main class="layout">
       <div class="section-head">
         <h2>Обзор</h2>
-        <span class="muted small">воронка за сутки и РОП-агент по фактическим данным</span>
       </div>
 
       <section class="kpi-row" id="kpi" aria-label="Ключевые показатели"></section>
@@ -103,21 +104,16 @@
           <div class="card-head"><h2>Воронка за 24 ч</h2></div>
           <div class="funnel" id="funnel"></div>
         </div>
-        <div class="card digest-card">
-          <div class="card-head"><h2>Последняя сводка</h2><span class="muted" id="digest-ts"></span></div>
-          <pre class="digest-text" id="digest-text">Сводки пока нет.</pre>
-        </div>
       </section>
 
       <div class="section-head">
         <h2>Операции</h2>
-        <span class="muted small">заявки · эскалации · оплаты · диалоги · логи</span>
       </div>
 
       <nav class="tabs" id="tabs" aria-label="Разделы дашборда">
         <button class="tab active" type="button" data-tab="requests">Заявки <span class="badge hidden" id="tab-requests-badge"></span></button>
         <button class="tab" type="button" data-tab="escalations">Эскалации <span class="badge hidden" id="tab-escalations-badge"></span></button>
-        <button class="tab" type="button" data-tab="unpaid">Неоплаченные и очередь</button>
+        <button class="tab" type="button" data-tab="unpaid">Неоплаченные и сбои</button>
         <button class="tab" type="button" data-tab="dialogs">Диалоги</button>
         <button class="tab" type="button" data-tab="logs">Логи внешних вызовов</button>
       </nav>
@@ -148,7 +144,7 @@
           <div id="refund-result" class="stack"></div>
         </div>
 
-        <div class="card">
+        <div class="card" id="audit-card">
           <div class="card-head"><h2>Аудит-лог</h2></div>
           <div id="audit-list" class="stack"><p class="muted">Загрузка…</p></div>
         </div>
@@ -170,15 +166,16 @@
           <div class="table-wrap"><table class="table" id="unpaid-table"></table></div>
         </div>
         <div class="card">
-          <div class="card-head"><h2>Очередь платежей</h2><span class="muted" id="queue-count"></span></div>
-          <div class="table-wrap"><table class="table" id="queue-table"></table></div>
+          <div class="card-head"><h2>Сбои оплаты</h2><span class="muted" id="queue-count"></span></div>
+          <p class="muted small" id="queue-empty" hidden>Сбоев оплаты нет.</p>
+          <div class="table-wrap" id="queue-wrap"><table class="table" id="queue-table"></table></div>
         </div>
       </section>
 
       <section class="panel" id="panel-dialogs" data-panel="dialogs">
         <div class="dialogs-layout">
           <div class="card session-list-card">
-            <div class="card-head"><h2>Сессии клиентов</h2><button class="btn btn-sm" type="button" id="sessions-refresh">Обновить</button></div>
+            <div class="card-head"><h2>Сессии клиентов</h2></div>
             <div class="session-list" id="session-list"><p class="muted">Загрузка…</p></div>
           </div>
           <div class="card session-detail-card">
@@ -194,7 +191,7 @@
             <div class="filters">
               <label class="inline-field">Сервис <select class="select" id="log-service"><option value="">Все</option></select></label>
               <label class="inline-field">Статус <select class="select" id="log-status"><option value="">Все</option></select></label>
-              <button class="btn btn-sm" id="logs-refresh" type="button">Обновить</button>
+              <label class="toggle"><input type="checkbox" id="log-show-ok" /> <span>Показать успешные</span></label>
             </div>
           </div>
           <div class="status-counters" id="status-counters"></div>

@@ -228,6 +228,11 @@ html[data-tenant="tiles"] {
 .hero-art { display: flex; justify-content: center; }
 .hero-art svg { width: 100%; max-width: 460px; height: auto; }
 
+/* Витрина магазина плитки показывает свою иллюстрацию, без следов досок. */
+.hero-art-tiles { display: none; }
+html[data-tenant="tiles"] .hero-art-lumber { display: none; }
+html[data-tenant="tiles"] .hero-art-tiles { display: block; }
+
 /* ---------- Sections ---------- */
 .section { padding: 68px 0; }
 .section-tint { background: var(--green-light); }

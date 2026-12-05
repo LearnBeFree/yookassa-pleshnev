@@ -28,7 +28,7 @@
           Чат
         </button>
         <button type="button" class="tab" id="tab-cart" role="tab" aria-selected="false" aria-controls="panel-cart">
-          Корзина · 0 · 0,00 ₽
+          Корзина
         </button>
         <button type="button" class="tab is-hidden" id="tab-order" role="tab" aria-selected="false" aria-controls="panel-order">
           Заказ
@@ -54,9 +54,12 @@
               Оставить контакт для менеджера
             </button>
             <form class="contact-form is-hidden" id="contact-form">
-              <input type="text" id="contact-name" placeholder="Имя" autocomplete="name" />
-              <input type="text" id="contact-value" placeholder="Телефон или email" autocomplete="tel" />
-              <button type="submit" class="save-btn" id="contact-save">Сохранить</button>
+              <input type="text" id="contact-name" placeholder="Имя (необязательно)" autocomplete="name" />
+              <input type="text" id="contact-value" placeholder="Телефон или email (обязательно)" autocomplete="tel" />
+              <div class="contact-form-actions">
+                <button type="submit" class="save-btn" id="contact-save">Сохранить</button>
+                <button type="button" class="contact-close" id="contact-close">Свернуть</button>
+              </div>
             </form>
           </div>
 
@@ -69,7 +72,7 @@
             ></textarea>
             <button type="submit" class="send-btn" id="send-btn" title="Отправить" aria-label="Отправить">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M4 12l16-8-6 8 6 8-16-8Z" fill="currentColor" />
+                <path d="M12 20V4M6 10l6-6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </button>
           </form>
@@ -89,9 +92,15 @@
           <div class="cart-reservation is-hidden" id="cart-reservation"></div>
           <div class="cart-list" id="cart-list"></div>
           <div class="cart-footer">
-            <div class="cart-total">
-              <span class="cart-total-label">Итого</span>
-              <span class="cart-total-value" id="cart-total">0,00 ₽</span>
+            <div class="cart-totals">
+              <div class="cart-total-row">
+                <span class="cart-total-label">Итого</span>
+                <span class="cart-total-value" id="cart-total">0 ₽</span>
+              </div>
+              <div class="cart-total-row is-due">
+                <span class="cart-total-label">К оплате сейчас</span>
+                <span class="cart-total-value" id="cart-due">0 ₽</span>
+              </div>
             </div>
             <button type="button" class="pay-btn" id="checkout-btn" disabled>
               Оформить оплату
