@@ -1,0 +1,34 @@
+# Секреты и локальное окружение не попадают в образ.
+.env
+.env.*
+!.env.example
+
+# Виртуальные окружения, кеши и артефакты сборки.
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+tests/
+uv.lock
+
+# Локальные данные и бэкапы.
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3*
+
+# Git и служебные файлы.
+.git/
+.gitignore
+Dockerfile
+.dockerignore
+docker-compose.yml
+deploy/
+
+# Прочее, не нужное образу для запуска.
+*.md

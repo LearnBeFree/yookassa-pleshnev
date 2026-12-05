@@ -1,0 +1,42 @@
+# Топология публичного стенда: приложение за обратным прокси Caddy.
+# Секреты (токен MCP, ключи LLM) приходят из .env через env_file и в этот
+# файл не попадают. Наружу опубликован только Caddy; приложение доступно
+# внутри сети по имени `app:8000`.
+services:
+  app:
+    build: .
+    image: agent-kassa:latest
+    env_file: .env
+    environment:
+      APP_DB_PATH: /data/app.db
+      APP_TRUST_PROXY: "1"
+      APP_RATE_LIMIT_ENABLED: "1"
+    volumes:
+      - app_data:/data
+    expose:
+      - "8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  app_data:
