@@ -11,6 +11,7 @@ services:
       APP_DB_PATH: /data/app.db
       APP_TRUST_PROXY: "1"
       APP_RATE_LIMIT_ENABLED: "1"
+      APP_DEMO_OPEN_DASHBOARD: "1"
     volumes:
       - app_data:/data
     expose:

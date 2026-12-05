@@ -3,11 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Лесобаза Север — пиломатериалы из лиственницы и хвои</title>
+  <title>Овернайт · демо-стенд — Лесобаза Север</title>
   <meta name="description" content="Производство и обработка пиломатериалов: сушка, строгание, покраска. Санкт-Петербург.">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
+
+  <div class="stand-bar" id="stand-bar">
+    <div class="stand-bar-inner">
+      <div class="stand-bar-left">
+        <span class="stand-brand">Овернайт · демо-стенд</span>
+        <nav class="stand-tabs" aria-label="Разделы демо-стенда">
+          <a class="stand-tab is-active" href="/demo/" aria-current="page">Сайт клиента</a>
+          <a class="stand-tab" href="/rop">Панель менеджера</a>
+        </nav>
+      </div>
+      <div class="stand-bar-right">
+        <div class="stand-tenant-switch" id="stand-tenant-switch" role="group" aria-label="Выбор магазина"></div>
+      </div>
+    </div>
+  </div>
 
   <header class="site-header">
     <div class="container header-inner">
@@ -28,8 +43,6 @@
         <a href="#delivery">Доставка и оплата</a>
       </nav>
 
-      <div class="site-tenant-switch" id="site-tenant-switch" role="group" aria-label="Выбор магазина"></div>
-
       <div class="header-actions">
         <a class="header-phone" href="tel:+78120000000">+7 (812) 000-00-00</a>
         <button type="button" class="btn btn-primary" data-widget-open>Рассчитать заказ</button>
@@ -46,9 +59,9 @@
           <h1 id="site-headline">Производство пиломатериалов из&nbsp;лиственницы и&nbsp;хвои</h1>
           <p class="hero-sub" id="site-tagline">Сушка, строгание, покраска — свой цикл обработки. Санкт-Петербург</p>
 
-          <div class="badge-night">
-            <span class="badge-dot" aria-hidden="true"></span>
-            <p><strong>23:40</strong> — отдел продаж не работает. Отвечает ИИ-консультант: посчитает, оформит заказ и&nbsp;примет оплату</p>
+          <div class="badge-night" id="badge-night">
+            <span class="badge-dot" id="badge-dot" aria-hidden="true"></span>
+            <p><strong id="stand-clock">--:-- МСК</strong> <span id="stand-hours-text">Проверяем график отдела продаж…</span></p>
           </div>
 
           <div class="hero-actions">

@@ -71,8 +71,22 @@
     { top: '#DCEBD7', bottom: '#8FBE86' }
   ];
 
+  /* Карминовая палитра для «ГранитПро»: фото плитки пока нет, но
+   * плейсхолдеры должны попадать в тему магазина, а не спорить с ней. */
+  var TILE_PALETTE = [
+    { top: '#F3C7C7', bottom: '#C62828' },
+    { top: '#FCEEEE', bottom: '#E53935' },
+    { top: '#F7DADA', bottom: '#8E1B1B' }
+  ];
+
+  function isTilesTenant() {
+    return activeTenantId === 'tiles';
+  }
+
   function lumberArt(index) {
-    var tone = WOOD_PALETTE[index % WOOD_PALETTE.length];
+    var palette = isTilesTenant() ? TILE_PALETTE : WOOD_PALETTE;
+    var stroke = isTilesTenant() ? '#C62828' : '#51934C';
+    var tone = palette[index % palette.length];
     var svg = svgEl('svg', { viewBox: '0 0 200 96', role: 'presentation', focusable: 'false' });
     var rows = 3;
     for (var r = 0; r < rows; r++) {
@@ -85,7 +99,7 @@
       }));
       svg.appendChild(svgEl('path', {
         d: 'M' + (x + 10) + ' ' + (y + 9) + 'h' + (w - 20),
-        stroke: '#51934C', 'stroke-opacity': '0.45', 'stroke-width': '1.4',
+        stroke: stroke, 'stroke-opacity': '0.45', 'stroke-width': '1.4',
         'stroke-linecap': 'round', fill: 'none'
       }));
     }
@@ -93,7 +107,9 @@
   }
 
   function serviceArt(index) {
-    var tones = ['#51934C', '#7CB273', '#3F7739', '#8FBE86'];
+    var tones = isTilesTenant()
+      ? ['#C62828', '#E53935', '#8E1B1B', '#D98888']
+      : ['#51934C', '#7CB273', '#3F7739', '#8FBE86'];
     var color = tones[index % tones.length];
     var svg = svgEl('svg', { viewBox: '0 0 200 96', role: 'presentation', focusable: 'false' });
     // handle
@@ -117,19 +133,82 @@
 
   function pieceArt() {
     var svg = svgEl('svg', { viewBox: '0 0 200 96', role: 'presentation', focusable: 'false' });
+    var bodyFill = isTilesTenant() ? '#E53935' : '#7CB273';
+    var lidFill = isTilesTenant() ? '#C62828' : '#51934C';
+    var tapeFill = isTilesTenant() ? '#FCEEEE' : '#F1F7F0';
     // box body
     svg.appendChild(svgEl('rect', {
-      x: 56, y: 34, width: 88, height: 44, rx: 8, fill: '#7CB273'
+      x: 56, y: 34, width: 88, height: 44, rx: 8, fill: bodyFill
     }));
     // box lid
     svg.appendChild(svgEl('rect', {
-      x: 48, y: 24, width: 104, height: 18, rx: 6, fill: '#51934C'
+      x: 48, y: 24, width: 104, height: 18, rx: 6, fill: lidFill
     }));
     // tape
     svg.appendChild(svgEl('rect', {
-      x: 92, y: 24, width: 16, height: 54, fill: '#F1F7F0', 'fill-opacity': '0.65'
+      x: 92, y: 24, width: 16, height: 54, fill: tapeFill, 'fill-opacity': '0.65'
     }));
     return svg;
+  }
+
+  /* ---------- catalog photos ---------- */
+
+  /* Фото каталога по SKU. Файлы лежат в `demo_site/images/` и раздаются
+   * маршрутом `/demo/images/<имя>`. Если файла нет — `onerror` вернёт
+   * SVG-плейсхолдер, вид карточки не ломается. */
+  var LUMBER_IMAGES = {
+    'DECK-45-140': '01-lumber-deck.jpg',
+    'PLANED-20-90': '02-lumber-planed.jpg',
+    'BEAM-100-100': '03-lumber-beam.jpg',
+    'SCREW-5-50-100': '04-lumber-screws.jpg',
+    'PAINT': '05-lumber-paint.jpg',
+    'ANTISEPTIC': '06-lumber-antiseptic.jpg',
+    'BRUSHING': '07-lumber-brushed.jpg',
+    'THERMO': '08-lumber-thermo.jpg'
+  };
+
+  /* Маппинг для «ГранитПро» заведён заранее: файлов ещё нет, поэтому карточки
+   * плитки рисуются SVG. Когда фото появятся — достаточно снять гейт в
+   * `imageFor`. */
+  var TILE_IMAGES = {
+    'TILE-600-600': '09-tiles-matte-600.jpg',
+    'TILE-600-1200': '10-tiles-rect-1200.jpg',
+    'TILE-CUT': '11-tiles-miter-45.jpg',
+    'TILE-LAYOUT': '12-tiles-layout.jpg',
+    'GLUE-25': '13-tiles-glue.jpg',
+    'GROUT-2': '14-tiles-grout.jpg',
+    'LEVEL-100': '15-tiles-level.jpg'
+  };
+
+  function imageFor(tenantId, sku) {
+    if (tenantId === 'tiles') {
+      /* Фото ГранитПро пока нет — карточки остаются SVG. TILE_IMAGES
+       * держим готовым маппингом для будущих файлов. */
+      return null;
+    }
+    var file = LUMBER_IMAGES[sku];
+    if (!file) return null;
+    return '/demo/images/' + file;
+  }
+
+  function cardArtWithImage(art, imageUrl, alt) {
+    var box = el('div', 'card-art');
+    if (!imageUrl) {
+      box.appendChild(art);
+      return box;
+    }
+    var img = document.createElement('img');
+    img.className = 'card-photo';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.src = imageUrl;
+    img.alt = alt || '';
+    img.addEventListener('error', function () {
+      box.textContent = '';
+      box.appendChild(art);
+    });
+    box.appendChild(img);
+    return box;
   }
 
   /* ---------- card builders ---------- */
@@ -137,9 +216,7 @@
   function makeCard(spec) {
     var card = el('article', 'card');
 
-    var art = el('div', 'card-art');
-    art.appendChild(spec.art);
-    card.appendChild(art);
+    card.appendChild(cardArtWithImage(spec.art, spec.imageUrl, spec.imageAlt));
 
     card.appendChild(el('h3', 'card-title', spec.title));
 
@@ -196,6 +273,8 @@
 
     return makeCard({
       art: lumberArt(index),
+      imageUrl: imageFor(activeTenantId, item.sku),
+      imageAlt: item.name || 'Пиломатериал',
       title: item.name || 'Пиломатериал',
       specs: specs,
       tags: tags,
@@ -208,6 +287,8 @@
   function serviceCard(item, index) {
     return makeCard({
       art: serviceArt(index),
+      imageUrl: imageFor(activeTenantId, item.sku),
+      imageAlt: item.name || 'Услуга',
       title: item.name || 'Услуга',
       specs: [],
       tags: [],
@@ -220,6 +301,8 @@
   function pieceCard(item) {
     return makeCard({
       art: pieceArt(),
+      imageUrl: imageFor(activeTenantId, item.sku),
+      imageAlt: item.name || 'Товар',
       title: item.name || 'Товар',
       specs: [],
       tags: [],
@@ -274,11 +357,11 @@
     if (!isFinite(min) || min < 0) min = 3000;
     return 'Депозит ' + depositPercentLabel(tenant) + '% (мин. ' +
       wholeFormatter.format(min) +
-      ' ₽), остаток — утром при подтверждении заказа';
+      ' ₽), остаток — при подтверждении заказа';
   }
 
   function renderTenantSwitch() {
-    var box = document.getElementById('site-tenant-switch');
+    var box = document.getElementById('stand-tenant-switch');
     if (!box) return;
     box.textContent = '';
     tenants.forEach(function (tenant) {
@@ -311,7 +394,12 @@
     if (footer && name) footer.textContent = name;
     if (headline && name) headline.textContent = name;
     if (sub && tagline) sub.textContent = tagline;
-    document.title = (name || 'Магазин') + (tagline ? ' — ' + tagline : '');
+    document.title = 'Овернайт · ' + (name || 'Магазин') + (tagline ? ' — ' + tagline : '');
+
+    /* Тема магазина: `tiles` переопределяет CSS-переменные на карминовые. */
+    if (document.documentElement.dataset) {
+      document.documentElement.dataset.tenant = tenant.tenant_id || 'lumber';
+    }
 
     /* Маркетинговые секции про цех и сырьё относятся к пиломатериалам:
      * для другого домена не показываем неправду про производство. */
@@ -589,8 +677,62 @@
     if (node) node.textContent = String(new Date().getFullYear());
   }
 
+  /* ---------- часы МСК и график отдела продаж ---------- */
+
+  var MSK_TIME = new Intl.DateTimeFormat('ru-RU', {
+    timeZone: 'Europe/Moscow',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  });
+  var MSK_WEEKDAY = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Moscow',
+    weekday: 'short'
+  });
+  var WORKDAYS = { Mon: true, Tue: true, Wed: true, Thu: true, Fri: true };
+
+  function moscowNow() {
+    var now = new Date();
+    var text = MSK_TIME.format(now);
+    var parts = text.split(':');
+    var hour = Number(parts[0]);
+    var minute = Number(parts[1]);
+    var weekday = MSK_WEEKDAY.format(now);
+    return {
+      label: text,
+      open: WORKDAYS[weekday] === true && hour >= 10 && (hour < 18),
+      day: weekday
+    };
+  }
+
+  function updateSalesHours() {
+    var clock = document.getElementById('stand-clock');
+    var text = document.getElementById('stand-hours-text');
+    var badge = document.getElementById('badge-night');
+    if (!clock || !text) return;
+    var info = moscowNow();
+    clock.textContent = info.label + ' МСК';
+    if (info.open) {
+      text.textContent =
+        'Отдел продаж на связи — ИИ-продавец отвечает сразу';
+    } else {
+      text.textContent =
+        'Отдел продаж сейчас не работает (пн–пт 10:00–18:00 МСК). ' +
+        'Отвечает ИИ-продавец Овернайт: посчитает, оформит заказ и примет оплату';
+    }
+    if (badge) {
+      badge.dataset.state = info.open ? 'open' : 'closed';
+    }
+  }
+
+  function startSalesClock() {
+    updateSalesHours();
+    setInterval(updateSalesHours, 30000);
+  }
+
   function init() {
     setFooterYear();
+    startSalesClock();
     wireWidgetButtons();
     loadTenants();
   }

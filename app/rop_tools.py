@@ -149,7 +149,7 @@ class RopToolRouter:
     # --- схемы ------------------------------------------------------------
 
     def schemas(self) -> list[dict[str, Any]]:
-        """Шесть схем read-only инструментов в формате OpenAI function calling."""
+        """Девять схем read-only инструментов в формате OpenAI function calling."""
         return [
             _function(
                 "get_yookassa_payments",

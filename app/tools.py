@@ -1,13 +1,13 @@
 """Инструменты (tools) роли Клиент для LLM и их маршрутизатор.
 
-Пятнадцать OpenAI-function тулов: каталог, остатки, база знаний, три
+Шестнадцать OpenAI-function тулов: каталог, остатки, база знаний, три
 расчёта, единственная точка изменения корзины, снапшот корзины, создание
 ссылки на оплату, режим оплаты/доставка, сохранение контакта клиента,
-проверка статуса платежа, список своих заказов и две заявки на изменение
-оплаченного заказа (правка и отмена) с апрувом менеджера. `dispatch` никогда
-не бросает исключение валидации наружу:
-ошибка возвращается модели как tool-result, чтобы она могла исправить
-аргументы или честно объяснить клиенту.
+проверка статуса платежа, список своих заказов, две заявки на изменение
+оплаченного заказа (правка и отмена) с апрувом менеджера и эскалация на
+человека (`escalate_to_manager`). `dispatch` никогда не бросает исключение
+валидации наружу: ошибка возвращается модели как tool-result, чтобы она
+могла исправить аргументы или честно объяснить клиенту.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from app.ports import (
     InventoryPort,
     KnowledgePort,
     SqliteDialogStore,
+    SqliteEscalationAdapter,
     SqliteOrderAdapter,
 )
 from app.tenants import TenantProfile
@@ -34,6 +35,32 @@ _ORIENTATION_ENUM = ["auto", "along_length", "along_width"]
 _UNIT_ENUM = ["pi", "sq", "cu"]
 _PAYMENT_MODE_ENUM = ["full", "deposit"]
 _DELIVERY_MODE_ENUM = ["pickup", "delivery"]
+
+# Человекочитаемые подписи шага для SSE-индикатора в виджете: клиент видит,
+# что именно делает агент, а не «печатает…».
+TOOL_PROGRESS_LABELS = {
+    "list_catalog": "Смотрю каталог…",
+    "check_stock": "Проверяю наличие на складе…",
+    "search_knowledge_base": "Ищу в базе знаний…",
+    "calculate_coverage": "Считаю в калькуляторе…",
+    "calculate_by_quantity": "Считаю в калькуляторе…",
+    "calculate_by_units": "Считаю в калькуляторе…",
+    "update_cart": "Обновляю корзину…",
+    "get_cart": "Проверяю корзину…",
+    "create_payment_link": "Оформляю платёж в ЮKassa…",
+    "set_delivery_and_payment_mode": "Уточняю доставку и оплату…",
+    "save_client_contact": "Сохраняю контакт…",
+    "check_payment_status": "Проверяю статус оплаты…",
+    "list_my_orders": "Смотрю ваши заказы…",
+    "request_order_change": "Оформляю заявку на изменение…",
+    "request_order_cancel": "Оформляю заявку на отмену…",
+    "escalate_to_manager": "Передаю заявку менеджеру…",
+}
+
+
+def progress_label(tool_name: str) -> str:
+    """Подпись шага для индикатора; неизвестный тул — нейтральный текст."""
+    return TOOL_PROGRESS_LABELS.get(tool_name, "Выполняю действие…")
 
 
 def _contact_is_valid(contact: str) -> bool:
@@ -121,6 +148,7 @@ class ToolRouter:
         catalog: Catalog,
         hitl: HitlService,
         tenant_profile: TenantProfile | None = None,
+        escalations: SqliteEscalationAdapter | None = None,
     ) -> None:
         self._cart = cart_service
         self._knowledge = knowledge
@@ -130,11 +158,12 @@ class ToolRouter:
         self._tenant = tenant_profile
         self._orders = SqliteOrderAdapter(cart_service.conn)
         self._dialog = SqliteDialogStore(cart_service.conn)
+        self._escalations = escalations or SqliteEscalationAdapter(cart_service.conn)
 
     # --- схемы ------------------------------------------------------------
 
     def schemas(self) -> list[dict[str, Any]]:
-        """Пятнадцать схем инструментов в формате OpenAI function calling."""
+        """Шестнадцать схем инструментов в формате OpenAI function calling."""
         gap_default = (
             self._tenant.default_gap_mm if self._tenant is not None else 5.0
         )
@@ -404,6 +433,26 @@ class ToolRouter:
                     ["order_id", "reason"],
                 ),
             ),
+            _function(
+                "escalate_to_manager",
+                "Передать обращение менеджеру-человеку. Используй при нестандартной "
+                "просьбе, споре или жалобе и когда клиент прямо просит человека. "
+                "Не выдумывай сроки: менеджер ответит как можно скорее в рабочее "
+                "время (пн–пт 10:00–18:00 МСК).",
+                _object(
+                    {
+                        "reason": {
+                            "type": "string",
+                            "description": "краткая причина передачи менеджеру",
+                        },
+                        "summary": {
+                            "type": "string",
+                            "description": "что уже выяснено и что нужно менеджеру",
+                        },
+                    },
+                    ["reason"],
+                ),
+            ),
         ]
 
     # --- диспетчеризация --------------------------------------------------
@@ -521,6 +570,8 @@ class ToolRouter:
             return await self._request_order_change(arguments, session_id)
         if name == "request_order_cancel":
             return await self._request_order_cancel(arguments, session_id)
+        if name == "escalate_to_manager":
+            return self._escalate_to_manager(arguments, session_id)
         return {"error": f"неизвестный инструмент {name!r}"}
 
     def _list_my_orders(self, session_id: str) -> dict[str, Any]:
@@ -596,6 +647,36 @@ class ToolRouter:
             "message": (
                 "Заявка на отмену создана. Отмену и возврат подтвердит менеджер "
                 "утром — до этого заказ не меняется."
+            ),
+        }
+
+    def _escalate_to_manager(
+        self, arguments: dict[str, Any], session_id: str
+    ) -> dict[str, Any]:
+        """Передать обращение менеджеру; контакт пишется в БД, но не в tool-result.
+
+        После передачи модель не должна обещать сроки: клиенту называются
+        только рабочие часы. Повторная эскалация по той же причине в открытом
+        диалоге дедуплицируется адаптером.
+        """
+        tenant_id = self._dialog.get_session_tenant(session_id) or "lumber"
+        contact = self._dialog.get_contact(session_id)
+        client_contact = contact[1].strip() if contact is not None else ""
+        reason = (str(arguments.get("reason") or "").strip() or "client_request")[:200]
+        summary = str(arguments.get("summary") or "").strip()[:500]
+        escalation = self._escalations.create(
+            tenant_id,
+            session_id,
+            reason,
+            summary=summary,
+            client_contact=client_contact,
+        )
+        return {
+            "status": "escalated",
+            "escalation_id": escalation.escalation_id,
+            "message": (
+                "Менеджер ответит как можно скорее в рабочее время "
+                "(пн–пт 10:00–18:00 МСК)."
             ),
         }
 

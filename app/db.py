@@ -236,6 +236,22 @@ CREATE TABLE IF NOT EXISTS pending_notifications (
     message TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS escalations (
+    escalation_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    client_contact TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    resolution_note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_escalations_tenant_status
+    ON escalations(tenant_id, status);
 """
 
 # Порядок очистки: сначала зависимые таблицы, затем родительские.
@@ -244,6 +260,7 @@ _TABLES_IN_DELETE_ORDER = (
     "carts",
     "messages",
     "pending_notifications",
+    "escalations",
     "hitl_audit_log",
     "order_change_requests",
     "stock_reservations",
@@ -310,6 +327,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_carts(conn)
     _migrate_kb_docs(conn)
     _migrate_kb_fts(conn)
+    _migrate_escalations(conn)
     conn.commit()
 
 
@@ -389,6 +407,26 @@ def _migrate_carts(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE carts ADD COLUMN delivery_zone TEXT NOT NULL DEFAULT ''"
         )
+
+
+def _migrate_escalations(conn: sqlite3.Connection) -> None:
+    """Схлопнуть дубли открытых эскалаций и включить атомарный дедуп.
+
+    Раньше уникальность открытой заявки держалась на SELECT→INSERT в
+    адаптере: два одновременных запроса могли создать две строки. Частичный
+    уникальный индекс делает дедуп гарантией схемы; перед его созданием
+    лишние открытые дубли (если они успели появиться) схлопываются до
+    самой свежей строки, иначе `CREATE UNIQUE INDEX` упал бы на старте.
+    """
+    conn.execute(
+        "DELETE FROM escalations WHERE status = 'open' AND rowid NOT IN ("
+        "SELECT MAX(rowid) FROM escalations WHERE status = 'open' "
+        "GROUP BY session_id, reason)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_escalations_open_unique "
+        "ON escalations(session_id, reason) WHERE status = 'open'"
+    )
 
 
 def _migrate_kb_docs(conn: sqlite3.Connection) -> None:

@@ -42,6 +42,7 @@ from app.ports import (
 )
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 ADMIN_KEY = "test-admin-key"
 SESSION = "s-ui"
 ROP_SESSION = "rop-test"
@@ -665,3 +666,89 @@ async def test_moysklad_status_timeout_is_honest(
     assert payload["configured"] is True
     assert payload["healthy"] is False
     assert payload["error"]
+
+
+async def test_demo_images_served_and_traversal_blocked(tmp_path: Path) -> None:
+    """Картинки витрины раздаются по имени; слэш/`..` в имени — 404."""
+    images = tmp_path / "demo_site" / "images"
+    images.mkdir(parents=True)
+    (images / "ok.jpg").write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        served = await client.get("/demo/images/ok.jpg")
+        assert served.status_code == 200
+        assert served.headers["content-type"].startswith("image/jpeg")
+
+        assert (await client.get("/demo/images/missing.jpg")).status_code == 404
+        assert (await client.get("/demo/images/.hidden.jpg")).status_code == 404
+        traversal = await client.get("/demo/images/..%2Fapp.db")
+        assert traversal.status_code == 404
+
+
+# --- финальная полировка UI (демо-стенд) ----------------------------------
+
+
+def _repo_settings(tmp_path: Path) -> Settings:
+    """Настройки с реальными каталогами статики и витрины из репозитория."""
+    return _settings(
+        tmp_path,
+        static_dir=REPO_ROOT / "app" / "static",
+        demo_site_dir=REPO_ROOT / "demo_site",
+    )
+
+
+async def test_demo_catalog_images_served(tmp_path: Path) -> None:
+    """Фото каталога отдаются с image/jpeg; traversal и отсутствие — 404."""
+    app = _app(_repo_settings(tmp_path))
+    async for client in _client(app):
+        served = await client.get("/demo/images/01-lumber-deck.jpg")
+        assert served.status_code == 200
+        assert served.headers["content-type"].startswith("image/jpeg")
+
+        traversal = await client.get("/demo/images/..%2Fapp.db")
+        assert traversal.status_code == 404
+        assert (await client.get("/demo/images/nope.jpg")).status_code == 404
+
+
+async def test_demo_page_has_stand_bar_and_branding(tmp_path: Path) -> None:
+    """Витрина: чёрная полоса с единственным переключателем, бренд, часы."""
+    app = _app(_repo_settings(tmp_path))
+    async for client in _client(app):
+        response = await client.get("/demo/")
+        assert response.status_code == 200
+        html = response.text
+        assert "stand-bar" in html
+        assert "stand-tenant-switch" in html
+        assert "Овернайт" in html
+        # Старый переключатель в шапке убран, фиктивное время — тоже.
+        assert "site-tenant-switch" not in html
+        assert "23:40" not in html
+
+
+async def test_widget_page_has_no_switch_and_has_escalation(
+    tmp_path: Path,
+) -> None:
+    """Виджет: нет внутреннего переключателя, есть кнопка эскалации."""
+    app = _app(_repo_settings(tmp_path))
+    async for client in _client(app):
+        response = await client.get("/widget")
+        assert response.status_code == 200
+        html = response.text
+        assert 'id="tenant-switch"' not in html
+        assert "tenant-bar" not in html
+        assert "escalate-btn" in html
+        assert "Овернайт" in html
+
+
+async def test_rop_page_has_stand_bar_and_escalations(tmp_path: Path) -> None:
+    """Панель: чёрная полоса без переключателя и вкладка «Эскалации»."""
+    app = _app(_repo_settings(tmp_path))
+    async for client in _client(app):
+        response = await client.get("/rop")
+        assert response.status_code == 200
+        html = response.text
+        assert "stand-bar" in html
+        assert "stand-tenant-switch" not in html
+        assert "Эскалации" in html
+        assert "Овернайт" in html
