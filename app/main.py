@@ -1340,7 +1340,7 @@ def create_app(
                 status_code=404, detail=f"сессия {session_id!r} не найдена"
             )
         tenant_id = str(row["tenant_id"] or "lumber")
-        reason = payload.reason.strip() or "client_request"
+        reason = (payload.reason.strip() or "client_request")[:200]
         escalation = request.app.state.escalations.create(
             tenant_id,
             session_id,

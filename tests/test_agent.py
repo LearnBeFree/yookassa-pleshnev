@@ -157,6 +157,43 @@ async def test_validation_error_returned_to_llm(
     assert "недостаточно остатка" in tool_messages[-1]["content"]
 
 
+async def test_cancel_closes_pending_tool_calls(
+    conn: sqlite3.Connection, router: ToolRouter, carts: CartService
+) -> None:
+    """Отмена на ожидании инструмента не оставляет tool_calls без ответа.
+
+    После обрыва SSE следующий ход модели должен получить валидную историю:
+    на каждый assistant.tool_calls есть tool-сообщение, иначе провайдер
+    отклонит диалог.
+    """
+    llm = StubLlm(
+        [_result(tool_calls=[_tool_call("get_cart", {}, call_id="call-cancel")])]
+    )
+    loop = _loop(llm, router, conn, carts)
+
+    async def hang(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.Event().wait()
+
+    router.dispatch = hang  # type: ignore[method-assign]
+    task = asyncio.create_task(loop.chat(SESSION, "Покажи корзину"))
+    dialog = SqliteDialogStore(conn)
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if any(message.tool_calls for message in dialog.history(SESSION)):
+            break
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    history = dialog.history(SESSION)
+    answered = {message.tool_call_id for message in history if message.role == "tool"}
+    assert "call-cancel" in answered
+    assert any(
+        message.role == "tool" and "прервано" in str(message.content)
+        for message in history
+    )
+
+
 async def test_max_steps_exhausted(
     conn: sqlite3.Connection, router: ToolRouter, carts: CartService
 ) -> None:

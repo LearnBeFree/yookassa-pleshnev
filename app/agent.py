@@ -112,6 +112,7 @@ DEGRADED_CONTENT = (
     f"Пожалуйста, свяжитесь с нами позже — {MANAGER_CONTACT}."
 )
 TIMEOUT_TOOL_ERROR = "превышен лимит времени на обработку запроса"
+CANCELLED_TOOL_ERROR = "действие прервано"
 ROP_SESSION_PREFIX = "rop-"
 
 
@@ -305,6 +306,13 @@ class AgentLoop:
 
                     for call in result.tool_calls:
                         await self._run_tool(session_id, call, trace, on_progress)
+        except asyncio.CancelledError:
+            # Клиент оборвал SSE: задача отменяется прямо на ожидании
+            # инструмента. Tool-ответ всё равно обязан появиться, иначе
+            # следующий ход модели получит assistant(tool_calls) без tool
+            # и упадёт. Историю ремонтируем и пробрасываем отмену дальше.
+            self._close_pending_tool_calls(session_id, CANCELLED_TOOL_ERROR)
+            raise
         except TimeoutError:
             return self._degrade_on_timeout(session_id, steps, trace)
 
@@ -319,6 +327,20 @@ class AgentLoop:
         Assistant-сообщение с tool_calls уже записано, поэтому каждый вызов
         без tool-ответа получает его здесь — иначе история невалидна и
         следующий ход модели упадёт. Затем пишется финальный assistant.
+        """
+        self._close_pending_tool_calls(session_id, TIMEOUT_TOOL_ERROR)
+        self._persist_assistant(session_id, DEGRADED_CONTENT)
+        return AgentReply(
+            content=DEGRADED_CONTENT, steps=steps, tool_trace=trace, degraded=True
+        )
+
+    def _close_pending_tool_calls(self, session_id: str, error_text: str) -> None:
+        """Закрыть tool-ответом каждый вызов, оставшийся без ответа.
+
+        История диалога валидна только когда на каждый `tool_calls` есть
+        `tool`-сообщение. Общий дедлайн и отмена по обрыву клиента могут
+        прервать цикл между assistant-сообщением и вызовом инструмента —
+        здесь дописываются ответы с ошибкой, чтобы следующий ход не упал.
         """
         answered = {
             message.tool_call_id
@@ -336,17 +358,11 @@ class AgentLoop:
                     session_id,
                     Message(
                         role="tool",
-                        content=json.dumps(
-                            {"error": TIMEOUT_TOOL_ERROR}, ensure_ascii=False
-                        ),
+                        content=json.dumps({"error": error_text}, ensure_ascii=False),
                         tool_call_id=str(call_id),
                     ),
                 )
                 answered.add(call_id)
-        self._persist_assistant(session_id, DEGRADED_CONTENT)
-        return AgentReply(
-            content=DEGRADED_CONTENT, steps=steps, tool_trace=trace, degraded=True
-        )
 
     async def _run_tool(
         self,

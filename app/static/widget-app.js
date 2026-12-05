@@ -1903,6 +1903,7 @@
         var buffer = "";
         var done = null;
         var streamError = null;
+        var fatalError = null;
         function pump() {
           return reader.read().then(function (chunk) {
             if (chunk.done) {
@@ -1920,12 +1921,21 @@
               } else if (eventName === "done") {
                 done = payload || {};
               } else if (eventName === "error") {
-                streamError =
+                fatalError =
                   payload && payload.detail
                     ? String(payload.detail)
                     : "ошибка сервиса";
+                streamError = fatalError;
               }
             });
+            if (fatalError) {
+              /* Сервер уже завершил ход ошибкой (возможно, после платёжного
+               * инструмента). Повтор через /api/chat запустил бы второй ход,
+               * поэтому помечаем ошибку как окончательную. */
+              var failure = new Error(fatalError);
+              failure.streamFatal = true;
+              throw failure;
+            }
             return pump();
           });
         }
@@ -1939,6 +1949,11 @@
           return result;
         }, function (error) {
           finish();
+          try {
+            reader.cancel();
+          } catch (cancelError) {
+            /* поток уже закрыт */
+          }
           throw error;
         });
       },
@@ -2011,6 +2026,13 @@
               "Ответ занимает дольше обычного. Не отправляйте сообщение повторно — обновите страницу через минуту и проверьте заказ.",
               opts
             );
+            return null;
+          }
+          /* Сервер прислал `event: error`: ход уже завершён, повторять его
+           * нельзя — это мог быть второй платёжный ход. */
+          if (streamError && streamError.streamFatal) {
+            removeNode(typing);
+            failEcho(echo, streamError.message || "Сервис ответил ошибкой", opts);
             return null;
           }
           /* Поток недоступен или оборвался — один прозрачный fallback. */
