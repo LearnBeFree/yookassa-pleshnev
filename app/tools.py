@@ -1,9 +1,10 @@
 """Инструменты (tools) роли Клиент для LLM и их маршрутизатор.
 
-Тринадцать OpenAI-function тулов: каталог, остатки, база знаний, три
+Пятнадцать OpenAI-function тулов: каталог, остатки, база знаний, три
 расчёта, единственная точка изменения корзины, снапшот корзины, создание
 ссылки на оплату, режим оплаты/доставка, сохранение контакта клиента,
-проверка статуса платежа и список своих заказов. `dispatch` никогда
+проверка статуса платежа, список своих заказов и две заявки на изменение
+оплаченного заказа (правка и отмена) с апрувом менеджера. `dispatch` никогда
 не бросает исключение валидации наружу:
 ошибка возвращается модели как tool-result, чтобы она могла исправить
 аргументы или честно объяснить клиенту.
@@ -17,6 +18,7 @@ from typing import Any
 
 from app.cart_service import CartService, CartValidationError
 from app.catalog import Catalog
+from app.hitl_service import HitlError, HitlService
 from app.mcp_client import McpError
 from app.pii import mask_pii
 from app.ports import (
@@ -117,12 +119,14 @@ class ToolRouter:
         knowledge: KnowledgePort,
         inventory: InventoryPort,
         catalog: Catalog,
+        hitl: HitlService,
         tenant_profile: TenantProfile | None = None,
     ) -> None:
         self._cart = cart_service
         self._knowledge = knowledge
         self._inventory = inventory
         self._catalog = catalog
+        self._hitl = hitl
         self._tenant = tenant_profile
         self._orders = SqliteOrderAdapter(cart_service.conn)
         self._dialog = SqliteDialogStore(cart_service.conn)
@@ -130,7 +134,7 @@ class ToolRouter:
     # --- схемы ------------------------------------------------------------
 
     def schemas(self) -> list[dict[str, Any]]:
-        """Тринадцать схем инструментов в формате OpenAI function calling."""
+        """Пятнадцать схем инструментов в формате OpenAI function calling."""
         gap_default = (
             self._tenant.default_gap_mm if self._tenant is not None else 5.0
         )
@@ -356,8 +360,49 @@ class ToolRouter:
             ),
             _function(
                 "list_my_orders",
-                "Показать заказы клиента: статус, сумму и позиции.",
+                "Показать заказы клиента: статус, сумму, позиции и открытую заявку на "
+                "изменение, если она есть.",
                 _object({}, []),
+            ),
+            _function(
+                "request_order_change",
+                "Заявка на изменение ОПЛАЧЕННОГО заказа. Изменение применит менеджер "
+                "после подтверждения — не обещай клиенту изменение или возврат сразу. "
+                "changes — список правок: {sku, pieces} для количества или "
+                "{sku, remove: true} для удаления позиции. reason — причина клиента.",
+                _object(
+                    {
+                        "order_id": {"type": "string"},
+                        "changes": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "sku": {"type": "string"},
+                                    "pieces": {"type": "integer"},
+                                    "remove": {"type": "boolean"},
+                                },
+                                "required": ["sku"],
+                            },
+                            "description": "Правки позиций заказа",
+                        },
+                        "reason": {"type": "string", "description": "Причина клиента"},
+                    },
+                    ["order_id", "changes", "reason"],
+                ),
+            ),
+            _function(
+                "request_order_cancel",
+                "Заявка на отмену ОПЛАЧЕННОГО заказа с возвратом фактически оплаченной "
+                "части заказа (не больше paid_rub). Отмену подтвердит менеджер — не "
+                "обещай возврат сразу.",
+                _object(
+                    {
+                        "order_id": {"type": "string"},
+                        "reason": {"type": "string", "description": "Причина клиента"},
+                    },
+                    ["order_id", "reason"],
+                ),
             ),
         ]
 
@@ -379,7 +424,7 @@ class ToolRouter:
         """Выполнить инструмент; ошибки возвращаются как `{"error": ...}`."""
         try:
             return await self._dispatch(name, arguments, session_id)
-        except (CartValidationError, KeyError, ValueError, TypeError) as exc:
+        except (CartValidationError, HitlError, KeyError, ValueError, TypeError) as exc:
             return {"error": str(exc)}
         except McpError as exc:
             return {"error": f"платёжный сервис недоступен: {exc}"}
@@ -472,13 +517,18 @@ class ToolRouter:
             return (await self._cart.sync_payment(order_id)).model_dump(mode="json")
         if name == "list_my_orders":
             return self._list_my_orders(session_id)
+        if name == "request_order_change":
+            return await self._request_order_change(arguments, session_id)
+        if name == "request_order_cancel":
+            return await self._request_order_cancel(arguments, session_id)
         return {"error": f"неизвестный инструмент {name!r}"}
 
     def _list_my_orders(self, session_id: str) -> dict[str, Any]:
-        """Заказы сессии с позициями."""
+        """Заказы сессии с позициями и идентификатором открытой заявки."""
         orders = self._orders.list_orders(session_id)
         payload: list[dict[str, Any]] = []
         for order in orders:
+            open_request = self._hitl.get_open_request(order.order_id)
             payload.append(
                 {
                     "order_id": order.order_id,
@@ -494,9 +544,60 @@ class ToolRouter:
                         }
                         for item in order.items
                     ],
+                    "open_request_id": (
+                        open_request.request_id if open_request is not None else None
+                    ),
                 }
             )
         return {"orders": payload}
+
+    async def _request_order_change(
+        self, arguments: dict[str, Any], session_id: str
+    ) -> dict[str, Any]:
+        """Создать заявку на изменение оплаченного заказа (без денежных операций)."""
+        changes = arguments.get("changes")
+        if not isinstance(changes, list):
+            raise HitlError("changes должен быть списком правок позиций")
+        request = await self._hitl.request_order_change(
+            session_id,
+            str(arguments["order_id"]),
+            [dict(change) for change in changes if isinstance(change, dict)],
+            str(arguments.get("reason", "")),
+        )
+        return {
+            "request_id": request.request_id,
+            "status": request.status,
+            "resolution_type": request.resolution_type,
+            "old_total_rub": request.old_total_rub,
+            "new_total_rub": request.new_total_rub,
+            "delta_rub": request.delta_rub,
+            "message": (
+                "Заявка создана. Изменение применит менеджер после подтверждения "
+                "утром — до этого заказ не меняется."
+            ),
+        }
+
+    async def _request_order_cancel(
+        self, arguments: dict[str, Any], session_id: str
+    ) -> dict[str, Any]:
+        """Создать заявку на отмену оплаченного заказа (возврат оплаченной части)."""
+        request = await self._hitl.request_order_cancel(
+            session_id,
+            str(arguments["order_id"]),
+            str(arguments.get("reason", "")),
+        )
+        return {
+            "request_id": request.request_id,
+            "status": request.status,
+            "resolution_type": request.resolution_type,
+            "old_total_rub": request.old_total_rub,
+            "new_total_rub": request.new_total_rub,
+            "delta_rub": request.delta_rub,
+            "message": (
+                "Заявка на отмену создана. Отмену и возврат подтвердит менеджер "
+                "утром — до этого заказ не меняется."
+            ),
+        }
 
     def _set_delivery_and_payment_mode(
         self, arguments: dict[str, Any], session_id: str

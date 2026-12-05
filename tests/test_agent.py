@@ -26,6 +26,7 @@ from app.agent import (
 from app.cart_service import CartService
 from app.catalog import Catalog
 from app.db import connect, init_schema, load_kb_articles, reset_and_seed
+from app.hitl_service import HitlService
 from app.llm_client import LlmResult, LlmUnavailableError
 from app.ports import SqliteDialogStore, SqliteFtsKnowledgeAdapter, SqliteInventoryAdapter
 from app.tenants import TenantRegistry
@@ -94,6 +95,7 @@ def router(conn: sqlite3.Connection, catalog: Catalog, carts: CartService) -> To
         SqliteFtsKnowledgeAdapter(conn),
         SqliteInventoryAdapter(conn),
         catalog,
+        HitlService(conn, catalog, carts, None, None),
     )
 
 

@@ -13,6 +13,7 @@ from app.cart_service import CartService
 from app.catalog import Catalog
 from app.config import Settings
 from app.db import connect, init_schema, load_kb_articles, reset_and_seed, utc_now_iso
+from app.hitl_service import HitlService
 from app.llm_client import _mask_messages
 from app.mcp_client import YooKassaMcpClient
 from app.ports import (
@@ -47,18 +48,24 @@ def carts(conn: sqlite3.Connection, catalog: Catalog) -> CartService:
 
 
 @pytest.fixture()
+def hitl(conn: sqlite3.Connection, catalog: Catalog, carts: CartService) -> HitlService:
+    return HitlService(conn, catalog, carts, None, None)
+
+
+@pytest.fixture()
 def router(
-    conn: sqlite3.Connection, catalog: Catalog, carts: CartService
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService, hitl: HitlService
 ) -> ToolRouter:
     return ToolRouter(
         carts,
         SqliteFtsKnowledgeAdapter(conn),
         SqliteInventoryAdapter(conn),
         catalog,
+        hitl,
     )
 
 
-def test_thirteen_schemas(router: ToolRouter) -> None:
+def test_fifteen_schemas(router: ToolRouter) -> None:
     schemas = router.schemas()
     names = [schema["function"]["name"] for schema in schemas]
     assert names == [
@@ -75,6 +82,8 @@ def test_thirteen_schemas(router: ToolRouter) -> None:
         "save_client_contact",
         "check_payment_status",
         "list_my_orders",
+        "request_order_change",
+        "request_order_cancel",
     ]
     for schema in schemas:
         assert schema["type"] == "function"
@@ -311,9 +320,75 @@ async def test_list_my_orders(
     assert order["status"] == "paid"
     assert order["total_rub"] == pytest.approx(12144.0)
     assert order["payment_status"] == "succeeded"
+    assert order["open_request_id"] is None
     skus = {item["sku"] for item in order["items"]}
     assert skus == {"DECK-45-140", "PAINT"}
     assert {"sku", "pieces", "description", "amount"} <= set(order["items"][0])
+
+
+async def test_request_order_change_tool(
+    conn: sqlite3.Connection, carts: CartService, router: ToolRouter
+) -> None:
+    _seed_paid_order(conn, carts)
+    result = await router.dispatch(
+        "request_order_change",
+        {
+            "order_id": HITL_ORDER,
+            "changes": [{"sku": "DECK-45-140", "pieces": 10}],
+            "reason": "меньше досок",
+        },
+        SESSION,
+    )
+    assert result["status"] == "pending_approval"
+    assert result["resolution_type"] == "refund"
+    assert result["delta_rub"] == pytest.approx(-7084.0)
+    assert "менеджер" in result["message"]
+    listing = await router.dispatch("list_my_orders", {}, SESSION)
+    assert listing["orders"][0]["open_request_id"] == result["request_id"]
+
+
+async def test_request_order_cancel_tool(
+    conn: sqlite3.Connection, carts: CartService, router: ToolRouter
+) -> None:
+    _seed_paid_order(conn, carts)
+    result = await router.dispatch(
+        "request_order_cancel",
+        {"order_id": HITL_ORDER, "reason": "не нужен"},
+        SESSION,
+    )
+    assert result["status"] == "pending_approval"
+    assert result["resolution_type"] == "refund"
+    assert result["delta_rub"] == pytest.approx(-12144.0)
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        (
+            "request_order_change",
+            {
+                "order_id": "missing",
+                "changes": [{"sku": "DECK-45-140", "pieces": 1}],
+                "reason": "x",
+            },
+        ),
+        (
+            "request_order_change",
+            {"order_id": HITL_ORDER, "changes": "nope", "reason": "x"},
+        ),
+        ("request_order_cancel", {"order_id": HITL_ORDER, "reason": "  "}),
+    ],
+)
+async def test_hitl_tools_return_errors(
+    conn: sqlite3.Connection,
+    carts: CartService,
+    router: ToolRouter,
+    name: str,
+    arguments: dict[str, object],
+) -> None:
+    _seed_paid_order(conn, carts)
+    result = await router.dispatch(name, arguments, SESSION)
+    assert "error" in result
 
 
 # --- режим оплаты, доставка и контакт -------------------------------------
@@ -343,6 +418,7 @@ def tenant_router(
         SqliteFtsKnowledgeAdapter(conn),
         SqliteInventoryAdapter(conn),
         catalog,
+        HitlService(conn, catalog, tenant_carts, None, None),
         tenant_profile=lumber_profile,
     )
 
@@ -507,11 +583,13 @@ async def test_create_payment_link_with_deposit_mode(
         _mcp_settings(tmp_path), conn, transport=httpx.MockTransport(_payment_handler)
     )
     carts = CartService(conn, catalog, mcp=mcp, tenant_profile=profile)
+    hitl = HitlService(conn, catalog, carts, mcp, None)
     router = ToolRouter(
         carts,
         SqliteFtsKnowledgeAdapter(conn),
         SqliteInventoryAdapter(conn),
         catalog,
+        hitl,
         tenant_profile=profile,
     )
     carts.update_cart(SESSION, sku="DECK-45-140", pieces=30, length_mm=4000)
@@ -558,6 +636,7 @@ async def test_check_stock_excludes_active_reservations(
         SqliteFtsKnowledgeAdapter(conn),
         inventory,
         catalog,
+        HitlService(conn, catalog, carts, None, None),
         tenant_profile=lumber_profile,
     )
 
@@ -587,6 +666,7 @@ async def test_calculate_coverage_uses_tenant_gap_default(tmp_path: Path) -> Non
         SqliteFtsKnowledgeAdapter(connection),
         SqliteInventoryAdapter(connection),
         tiles_catalog,
+        HitlService(connection, tiles_catalog, carts, None, None),
         tenant_profile=profile,
     )
     try:
@@ -659,6 +739,7 @@ async def test_check_stock_uses_router_inventory(
         SqliteFtsKnowledgeAdapter(conn),
         ms_inventory,
         catalog,
+        HitlService(conn, catalog, carts, None, None),
     )
 
     single = await router.dispatch(

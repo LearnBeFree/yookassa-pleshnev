@@ -398,3 +398,30 @@ def test_mcp_refunds_with_receipts_are_allowed(
     assert settings.mcp_refunds_enabled is True
     assert settings.receipts_enabled is True
 
+
+
+def test_create_app_reads_flags_from_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M3: флаги только в env-файле учитываются при сборке приложения."""
+    import os
+
+    from app.main import create_app
+    from app.rate_limit import RateLimitMiddleware
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "APP_DISABLE_DOCS=1\nAPP_RATE_LIMIT_ENABLED=1\n", encoding="utf-8"
+    )
+    for key in ("APP_DISABLE_DOCS", "APP_RATE_LIMIT_ENABLED", "APP_TRUST_PROXY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("app.main.DEFAULT_ENV_FILE", env_file)
+
+    app = create_app()
+    try:
+        assert app.docs_url is None
+        assert app.openapi_url is None
+        assert any(m.cls is RateLimitMiddleware for m in app.user_middleware)
+    finally:
+        os.environ.pop("APP_DISABLE_DOCS", None)
+        os.environ.pop("APP_RATE_LIMIT_ENABLED", None)

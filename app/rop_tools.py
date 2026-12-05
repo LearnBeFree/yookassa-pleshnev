@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import analytics
+from app.hitl_service import HitlError, HitlService
 from app.mcp_client import (
     McpError,
     McpForbiddenError,
@@ -27,16 +28,12 @@ from app.mcp_client import (
     YooKassaMcpClient,
 )
 from app.moysklad_client import MoySkladError
-from app.ports import SqliteChangeRequestAdapter, SqliteReservationAdapter
-from app.yookassa_rest import RestError, YooKassaRestClient
+from app.ports import SqliteReservationAdapter
 
 DEFAULT_PAYMENTS_LIMIT = 10
 MAX_PAYMENTS_LIMIT = 100
 DEFAULT_SINCE_HOURS = 24.0
 DEFAULT_REFUND_LIMIT = 20
-REST_NOT_CONFIGURED_TEXT = (
-    "возвраты не настроены: не заданы реквизиты REST API ЮKassa"
-)
 
 
 def _reconciliation_summary(
@@ -138,16 +135,15 @@ class RopToolRouter:
         self,
         conn: sqlite3.Connection,
         mcp: YooKassaMcpClient | None,
+        hitl: HitlService,
         digest_provider: DigestProvider,
         ms: Any | None = None,
-        rest: YooKassaRestClient | None = None,
     ) -> None:
         self._conn = conn
         self._mcp = mcp
-        self._requests = SqliteChangeRequestAdapter(conn)
+        self._hitl = hitl
         self._digest_provider = digest_provider
         self._ms = ms
-        self._rest = rest
         self._reservations = SqliteReservationAdapter(conn)
 
     # --- схемы ------------------------------------------------------------
@@ -292,7 +288,7 @@ class RopToolRouter:
         """Выполнить инструмент; ошибки возвращаются как `{"error": ...}`."""
         try:
             return await self._dispatch(name, arguments, session_id)
-        except (KeyError, ValueError, TypeError) as exc:
+        except (HitlError, KeyError, ValueError, TypeError) as exc:
             return {"error": str(exc)}
         except McpError as exc:
             return {"error": f"платёжный сервис недоступен: {exc}"}
@@ -460,22 +456,17 @@ class RopToolRouter:
 
     def _get_pending_hitl(self) -> dict[str, Any]:
         """Заявки на утверждение менеджера (только чтение)."""
-        requests = self._requests.list_pending()
+        requests = self._hitl.list_requests("pending_approval")
         return {"requests": [item.model_dump(mode="json") for item in requests]}
 
     async def _get_refund_history(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Возвраты из ЮKassa (REST) и локально исполненные возвраты по заявкам."""
         payment_id = _optional_str(arguments.get("payment_id"))
         remote: dict[str, Any] = {"items": [], "next_cursor": None, "error": None}
-        if self._rest is None:
-            remote["error"] = REST_NOT_CONFIGURED_TEXT
-        else:
-            try:
-                remote = await self._rest.list_refunds(
-                    payment_id, limit=DEFAULT_REFUND_LIMIT
-                )
-            except RestError as exc:
-                remote["error"] = f"история возвратов недоступна: {exc}"
+        try:
+            remote = await self._hitl.refund_history(payment_id, limit=DEFAULT_REFUND_LIMIT)
+        except HitlError as exc:
+            remote["error"] = str(exc)
         return {
             "payment_id": payment_id,
             "yookassa": remote,

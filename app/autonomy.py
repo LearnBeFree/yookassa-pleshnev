@@ -17,6 +17,10 @@
    сохраняется в `morning_digests`. Сводка пишется не чаще раза в
    `DIGEST_MIN_INTERVAL_S`: тик каждые 30 секунд не должен плодить дубли.
 
+4. **Доплаты.** Исполненные заявки с доплатой поллятся через MCP
+   `get_payment`; при `succeeded` клиент получает уведомление «Доплата
+   получена» ровно один раз (статус доплаты пишется в заявку).
+
 Тик сериализован локом: параллельные вызовы (эндпоинт и фоновый цикл) не
 должны одновременно поллить один заказ и слать дубли уведомлений.
 Уведомления клиенту кладутся в буфер `DialogStore.queue_notification` и
@@ -44,6 +48,7 @@ from app.calculator import order_total, price_line, service_lines
 from app.cart_service import CartService, _round2
 from app.catalog import Catalog
 from app.db import next_reserve_expiry, reset_and_seed, reset_and_seed_all, utc_now_iso
+from app.hitl_service import HitlService
 from app.mcp_client import McpError, McpUnavailableError, YooKassaMcpClient
 from app.notifications import PAYMENT_CANCELLED_TEXT, PAYMENT_RECEIVED_TEXT
 from app.observability import log_call
@@ -54,7 +59,6 @@ from app.ports import (
     Order,
     OrderStatus,
     ReminderPort,
-    SqliteChangeRequestAdapter,
     SqliteDialogStore,
     SqliteInventoryAdapter,
     SqliteOrderAdapter,
@@ -80,6 +84,9 @@ REMINDER_MESSAGE = (
 REMINDER_NO_URL_MESSAGE = (
     "Напоминаем: заказ {short} на {total:.2f} руб ждёт оплаты. Ссылка на оплату "
     "пока недоступна — свяжитесь с менеджером, он поможет с оплатой."
+)
+EXTRA_PAYMENT_MESSAGE = (
+    "Доплата получена — спасибо! Заказ {short} обновлён, сумма {total:.2f} руб."
 )
 
 
@@ -141,6 +148,7 @@ class AutonomyWorker:
         rest: YooKassaRestClient | None,
         reminders: ReminderPort,
         digests: DigestPort,
+        hitl: HitlService,
         *,
         reminder_after_minutes: float = DEFAULT_REMINDER_AFTER_MINUTES,
         poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
@@ -154,7 +162,7 @@ class AutonomyWorker:
         self._rest = rest
         self._reminders = reminders
         self._digests = digests
-        self._requests = SqliteChangeRequestAdapter(conn)
+        self._hitl = hitl
         self._inventory = inventory
         self._reservations = reservations
         self._last_inventory_refresh = float("-inf")
@@ -168,7 +176,7 @@ class AutonomyWorker:
     # --- тик --------------------------------------------------------------
 
     async def run_tick(self, force_reminders: bool = False) -> dict[str, Any]:
-        """Один проход: polling, напоминания и сводка.
+        """Один проход: polling, доплаты, напоминания и сводка.
 
         Тик сериализован локом: параллельный вызов (эндпоинт и фоновый цикл)
         ждёт завершения текущего, иначе один заказ поллился бы дважды и
@@ -183,6 +191,7 @@ class AutonomyWorker:
                 "poll_fallback": False,
                 "poll_errors": [],
                 "reminders_sent": [],
+                "extra_payments_paid": [],
                 "digest_id": None,
                 "timed_out": False,
                 "inventory_refresh_error": None,
@@ -194,6 +203,7 @@ class AutonomyWorker:
                     if self._reservations is not None:
                         self._reservations.expire_stale(utc_now_iso())
                     await self._poll_payments(report)
+                    await self._poll_extra_payments(report)
             except TimeoutError:
                 # Общий дедлайн тика: лежащие MCP/REST не должны вешать тик.
                 # Заказ, не успевший быть опрошенным, остаётся как был; в
@@ -404,6 +414,35 @@ class AutonomyWorker:
         self._dialog.ensure_session(session_id)
         self._dialog.queue_notification(session_id, text)
 
+    # --- доплаты ----------------------------------------------------------
+
+    async def _poll_extra_payments(self, report: dict[str, Any]) -> None:
+        """Сверить доплаты исполненных заявок и уведомить клиента один раз."""
+        if self._mcp is None:
+            return
+        for request in self._hitl.list_extra_payments_pending():
+            payment_id = request.extra_payment_id
+            if not payment_id or payment_id.startswith("demo-"):
+                continue
+            try:
+                payment = await self._mcp.get_payment(payment_id)
+            except McpError as exc:
+                report["poll_errors"].append(
+                    {"order_id": request.order_id, "error": str(exc)}
+                )
+                continue
+            if payment.status != "succeeded":
+                continue
+            if not self._hitl.mark_extra_payment_paid(request.request_id):
+                continue
+            report["extra_payments_paid"].append(request.request_id)
+            self._notify(
+                request.session_id,
+                EXTRA_PAYMENT_MESSAGE.format(
+                    short=_short(request.order_id), total=request.new_total_rub
+                ),
+            )
+
     # --- напоминания ------------------------------------------------------
 
     def _send_reminders(self, report: dict[str, Any], force: bool) -> None:
@@ -465,7 +504,8 @@ class AutonomyWorker:
     def _summary_payload(self) -> dict[str, Any]:
         """Данные сводки: воронка, неоплаченные, заявки, очередь, вызовы."""
         pending = [
-            item.model_dump(mode="json") for item in self._requests.list_pending()
+            item.model_dump(mode="json")
+            for item in self._hitl.list_requests("pending_approval")
         ]
         return {
             "generated_at": utc_now_iso(),

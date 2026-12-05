@@ -23,6 +23,7 @@ from app.cart_service import CartService
 from app.catalog import Catalog
 from app.config import Settings
 from app.db import connect, init_schema, load_kb_articles, reset_and_seed, utc_now_iso
+from app.hitl_service import HitlService
 from app.mcp_client import YooKassaMcpClient
 from app.ports import (
     Order,
@@ -184,6 +185,7 @@ def _worker(
     reservations: Any = None,
     inventory: Any = None,
 ) -> AutonomyWorker:
+    hitl = HitlService(conn, catalog, carts, mcp, rest)
     # sync_payment идёт через CartService, поэтому MCP нужен и ему.
     carts._mcp = mcp  # noqa: SLF001 — тест подменяет транспорт
     return AutonomyWorker(
@@ -193,6 +195,7 @@ def _worker(
         rest,
         SqliteReminderAdapter(conn),
         SqliteDigestAdapter(conn),
+        hitl,
         reminder_after_minutes=reminder_after_minutes,
         poll_interval_s=0.01,
         reservations=reservations,
@@ -617,6 +620,54 @@ async def test_digest_not_duplicated_within_interval(
     assert len(SqliteDigestAdapter(conn).list(10)) == 1
 
 
+async def test_extra_payment_poll_notifies_once(
+    conn: sqlite3.Connection,
+    catalog: Catalog,
+    carts: CartService,
+    settings: Settings,
+) -> None:
+    """Доплата: `succeeded` в MCP → одно уведомление «Доплата получена»."""
+    carts.update_cart(SESSION, sku="DECK-45-140", pieces=2, length_mm=4000)
+    state = carts._orders.get_cart(SESSION)  # noqa: SLF001 — снимок корзины
+    assert state is not None
+    stamp = utc_now_iso()
+    order = Order(
+        order_id=ORDER_ID,
+        session_id=SESSION,
+        status="paid",
+        total_rub=900.0,
+        yookassa_payment_id=PAYMENT_ID,
+        payment_status="succeeded",
+        items=[item.model_copy(deep=True) for item in state.items],
+        created_at=stamp,
+        updated_at=stamp,
+    )
+    SqliteOrderAdapter(conn).create_order(order)
+    conn.execute(
+        "INSERT INTO order_change_requests (request_id, order_id, session_id, kind, "
+        "status, reason, old_items_json, proposed_items_json, old_total_rub, "
+        "new_total_rub, delta_rub, resolution_type, extra_payment_id, "
+        "extra_payment_status, created_at, updated_at) "
+        "VALUES ('req-extra-1', ?, ?, 'modify', 'executed', 'больше', '[]', '[]', "
+        "900.0, 1000.0, 100.0, 'extra_payment', 'pay-extra-1', 'pending', ?, ?)",
+        (ORDER_ID, SESSION, stamp, stamp),
+    )
+    conn.commit()
+    fake = FakeMcp(status="succeeded")
+    mcp = _make_mcp(settings, conn, fake)
+    worker = _worker(conn, catalog, carts, mcp=mcp)
+    try:
+        first = await worker.run_tick()
+        second = await worker.run_tick()
+    finally:
+        await mcp.aclose()
+
+    assert first["extra_payments_paid"] == ["req-extra-1"]
+    assert second["extra_payments_paid"] == []
+    messages = _assistant_messages(conn)
+    assert sum("Доплата получена" in text for text in messages) == 1
+
+
 async def test_notifications_go_to_buffer_not_history(
     conn: sqlite3.Connection,
     catalog: Catalog,
@@ -762,6 +813,7 @@ def test_worker_defaults_to_no_reservations(conn: sqlite3.Connection) -> None:
         None,
         SqliteReminderAdapter(conn),
         SqliteDigestAdapter(conn),
+        HitlService(conn, None, None, None, None),  # type: ignore[arg-type]
     )
     assert worker._reservations is None  # noqa: SLF001 — проверяем дефолт
 

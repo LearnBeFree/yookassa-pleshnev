@@ -19,6 +19,7 @@ from app.cart_service import CartService
 from app.catalog import Catalog
 from app.config import Settings
 from app.db import connect, init_schema, load_kb_articles, reset_and_seed, utc_now_iso
+from app.hitl_service import HitlService
 from app.mcp_client import YooKassaMcpClient
 from app.ports import Order, SqliteOrderAdapter
 from app.rop_tools import RopToolRouter
@@ -202,8 +203,9 @@ def _router(
     rest: YooKassaRestClient | None = None,
     digest: dict[str, Any] | None = None,
 ) -> RopToolRouter:
+    hitl = HitlService(conn, catalog, carts, mcp, rest)
     payload = digest if digest is not None else {"summary_text": "Сводка", "id": 1}
-    return RopToolRouter(conn, mcp, lambda: payload, rest=rest)
+    return RopToolRouter(conn, mcp, hitl, lambda: payload)
 
 
 def _seed_paid_order(conn: sqlite3.Connection, carts: CartService) -> None:
@@ -532,7 +534,8 @@ class FakeMs:
 async def test_get_moysklad_status_with_ms(
     conn: sqlite3.Connection, catalog: Catalog, carts: CartService
 ) -> None:
-    router = RopToolRouter(conn, None, lambda: {}, ms=FakeMs())
+    hitl = HitlService(conn, catalog, carts, None, None)
+    router = RopToolRouter(conn, None, hitl, lambda: {}, ms=FakeMs())
 
     result = await router.dispatch("get_moysklad_status", {}, SESSION)
 
