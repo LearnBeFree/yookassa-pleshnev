@@ -71,8 +71,22 @@
     { top: '#DCEBD7', bottom: '#8FBE86' }
   ];
 
+  /* Карминовая палитра для «ГранитПро»: фото плитки пока нет, но
+   * плейсхолдеры должны попадать в тему магазина, а не спорить с ней. */
+  var TILE_PALETTE = [
+    { top: '#F3C7C7', bottom: '#C62828' },
+    { top: '#FCEEEE', bottom: '#E53935' },
+    { top: '#F7DADA', bottom: '#8E1B1B' }
+  ];
+
+  function isTilesTenant() {
+    return activeTenantId === 'tiles';
+  }
+
   function lumberArt(index) {
-    var tone = WOOD_PALETTE[index % WOOD_PALETTE.length];
+    var palette = isTilesTenant() ? TILE_PALETTE : WOOD_PALETTE;
+    var stroke = isTilesTenant() ? '#C62828' : '#51934C';
+    var tone = palette[index % palette.length];
     var svg = svgEl('svg', { viewBox: '0 0 200 96', role: 'presentation', focusable: 'false' });
     var rows = 3;
     for (var r = 0; r < rows; r++) {
@@ -85,7 +99,7 @@
       }));
       svg.appendChild(svgEl('path', {
         d: 'M' + (x + 10) + ' ' + (y + 9) + 'h' + (w - 20),
-        stroke: '#51934C', 'stroke-opacity': '0.45', 'stroke-width': '1.4',
+        stroke: stroke, 'stroke-opacity': '0.45', 'stroke-width': '1.4',
         'stroke-linecap': 'round', fill: 'none'
       }));
     }
@@ -93,7 +107,9 @@
   }
 
   function serviceArt(index) {
-    var tones = ['#51934C', '#7CB273', '#3F7739', '#8FBE86'];
+    var tones = isTilesTenant()
+      ? ['#C62828', '#E53935', '#8E1B1B', '#D98888']
+      : ['#51934C', '#7CB273', '#3F7739', '#8FBE86'];
     var color = tones[index % tones.length];
     var svg = svgEl('svg', { viewBox: '0 0 200 96', role: 'presentation', focusable: 'false' });
     // handle
@@ -117,17 +133,20 @@
 
   function pieceArt() {
     var svg = svgEl('svg', { viewBox: '0 0 200 96', role: 'presentation', focusable: 'false' });
+    var bodyFill = isTilesTenant() ? '#E53935' : '#7CB273';
+    var lidFill = isTilesTenant() ? '#C62828' : '#51934C';
+    var tapeFill = isTilesTenant() ? '#FCEEEE' : '#F1F7F0';
     // box body
     svg.appendChild(svgEl('rect', {
-      x: 56, y: 34, width: 88, height: 44, rx: 8, fill: '#7CB273'
+      x: 56, y: 34, width: 88, height: 44, rx: 8, fill: bodyFill
     }));
     // box lid
     svg.appendChild(svgEl('rect', {
-      x: 48, y: 24, width: 104, height: 18, rx: 6, fill: '#51934C'
+      x: 48, y: 24, width: 104, height: 18, rx: 6, fill: lidFill
     }));
     // tape
     svg.appendChild(svgEl('rect', {
-      x: 92, y: 24, width: 16, height: 54, fill: '#F1F7F0', 'fill-opacity': '0.65'
+      x: 92, y: 24, width: 16, height: 54, fill: tapeFill, 'fill-opacity': '0.65'
     }));
     return svg;
   }

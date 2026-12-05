@@ -817,6 +817,17 @@ function updateRequestBadge(pending) {
 
 /* ---------- escalations ---------- */
 
+/* Понятные имена демо-магазинов вместо технического tenant_id. */
+const TENANT_LABELS = {
+  lumber: "Лесобаза Север",
+  tiles: "ГранитПро",
+};
+
+function tenantLabel(tenantId) {
+  const key = String(tenantId || "");
+  return TENANT_LABELS[key] || key || "—";
+}
+
 function updateEscalationBadge(count) {
   const total = Number(count) || 0;
   if (els.escalationsCount) {
@@ -857,7 +868,7 @@ function renderEscalationCard(item) {
           ? el("span", { className: "mono small", text: String(item.client_contact) })
           : el("span", { className: "muted", text: "—" })
       ),
-      requestGridItem("Магазин", el("span", { text: dash(item.tenant_id) })),
+      requestGridItem("Магазин", el("span", { text: tenantLabel(item.tenant_id) })),
       requestGridItem("Сводка", el("span", { text: dash(item.summary) })),
     ])
   );
