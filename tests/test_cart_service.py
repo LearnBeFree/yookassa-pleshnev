@@ -185,6 +185,22 @@ def test_calculate_by_units_sq_rounds_up(service: CartService) -> None:
     assert service.cart_snapshot(SESSION)["items"] == []
 
 
+def test_calculate_by_units_sq_applies_waste(service: CartService) -> None:
+    """Площадь без сторон: запас на подрезку применяет сервер, а не модель.
+
+    12 м² доски 4 м: 21.43 → 22 шт; с запасом 10% → 24.2 → 25 шт.
+    """
+    result = service.calculate_by_units("DECK-45-140", 12, "sq", length_mm=4000, waste=0.1)
+    assert result["pieces"] == 25
+    assert result["actual_sq"] == pytest.approx(14.0)
+    assert result["total_rub"] == pytest.approx(11250.0)
+
+
+def test_calculate_by_units_rejects_bad_waste(service: CartService) -> None:
+    with pytest.raises(CartValidationError, match="запас"):
+        service.calculate_by_units("DECK-45-140", 12, "sq", waste=0.9)
+
+
 def test_calculate_by_units_cu(service: CartService) -> None:
     """0.5 м³ бруса 3 м: 0.03 м³/шт → 16.67 → 17 шт."""
     result = service.calculate_by_units("BEAM-100-100", 0.5, "cu", length_mm=3000)

@@ -471,6 +471,7 @@ class CartService:
         length_mm: int | None = None,
         services: list[str] | None = None,
         invoice_unit: str = "pi",
+        waste: float | None = None,
     ) -> dict[str, Any]:
         """Перевести количество из м²/м³/штук в штуки и посчитать счёт.
 
@@ -478,9 +479,17 @@ class CartService:
         габаритам выбранной длины; дальше строки считаются ровно как в
         `calculate_by_quantity`. Корзину не меняет, остаток не блокирует
         (возвращается информативно).
+
+        `waste` — доля запаса на подрезку (0.1 = 10%), применяется к
+        полученному количеству штук: клиент часто называет только площадь
+        («8 м²»), и запас нельзя домножать в уме.
         """
         if value <= 0:
             raise CartValidationError(f"количество должно быть больше 0, получено {value:g}")
+        if waste is not None and not 0.0 <= waste <= 0.5:
+            raise CartValidationError(
+                f"запас должен быть от 0 до 0.5, получено {waste:g}"
+            )
         try:
             from_unit = Unit(unit)
         except ValueError as exc:
@@ -506,6 +515,8 @@ class CartService:
                 pieces = ceil_exact(value)
             else:
                 pieces = pieces_ceil(value, from_unit, dims)
+            if waste:
+                pieces = ceil_exact(pieces * (1.0 + waste))
             if not 1 <= pieces <= MAX_PIECES:
                 raise CartValidationError(
                     f"количество должно быть от 1 до {MAX_PIECES} шт, получено {pieces}"

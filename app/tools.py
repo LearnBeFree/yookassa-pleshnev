@@ -280,7 +280,9 @@ class ToolRouter:
                 "calculate_by_units",
                 "Перевести количество из м²/м³/штук в штуки и рассчитать стоимость. "
                 "Используй, когда клиент называет площадь или объём (например "
-                '"12 м² доски"), вместо арифметики в уме.',
+                '"12 м² доски"), вместо арифметики в уме. Если клиент назвал только '
+                "площадь без сторон — считай этим инструментом с unit='sq' и waste=0.1; "
+                "длина и ширина нужны только для раскладки.",
                 _object(
                     {
                         "sku": {"type": "string"},
@@ -294,6 +296,10 @@ class ToolRouter:
                             "description": "Единица количества: pi — штуки, sq — м², cu — м³",
                         },
                         "length_mm": {"type": "integer", "description": "Длина доски, мм"},
+                        "waste": {
+                            "type": "number",
+                            "description": "Запас на подрезку: 0.1 = 10%",
+                        },
                         "services": {
                             "type": "array",
                             "items": {"type": "string"},
@@ -550,6 +556,7 @@ class ToolRouter:
                 length_mm=_optional_int(arguments.get("length_mm"), "length_mm"),
                 services=list(arguments.get("services") or []),
                 invoice_unit=str(arguments.get("invoice_unit", "pi")),
+                waste=_optional_float(arguments.get("waste"), "waste"),
             )
         if name == "update_cart":
             self._cart.update_cart(
