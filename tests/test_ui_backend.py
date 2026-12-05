@@ -742,13 +742,212 @@ async def test_widget_page_has_no_switch_and_has_escalation(
 
 
 async def test_rop_page_has_stand_bar_and_escalations(tmp_path: Path) -> None:
-    """Панель: чёрная полоса без переключателя и вкладка «Эскалации»."""
+    """Панель: чёрная полоса с переключателем магазинов и вкладка «Эскалации»."""
     app = _app(_repo_settings(tmp_path))
     async for client in _client(app):
         response = await client.get("/rop")
         assert response.status_code == 200
         html = response.text
         assert "stand-bar" in html
-        assert "stand-tenant-switch" not in html
+        assert "stand-tenant-switch" in html
         assert "Эскалации" in html
         assert "Овернайт" in html
+
+# --- tenant-scoped панель /rop --------------------------------------------
+
+
+async def test_rop_dashboard_isolates_tenants(tmp_path: Path) -> None:
+    """Дашборд магазина не показывает заявки/сессии/воронку соседнего домена."""
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        reset = await client.post("/api/demo/reset", params={"seed_night": "true"})
+        assert reset.status_code == 200
+
+        lumber = await client.get("/api/rop/dashboard", params={"tenant": "lumber"})
+        tiles = await client.get("/api/rop/dashboard", params={"tenant": "tiles"})
+        both = await client.get("/api/rop/dashboard")
+
+    assert lumber.status_code == 200
+    assert tiles.status_code == 200
+    lumber_body = lumber.json()
+    tiles_body = tiles.json()
+    assert {
+        item["order_id"] for item in lumber_body["pending_hitl"]
+    } == {"demo-order-paid-0001"}
+    assert {
+        item["order_id"] for item in tiles_body["pending_hitl"]
+    } == {"demo-tiles-paid-0001"}
+    assert lumber_body["escalations"] == []
+    assert len(tiles_body["escalations"]) == 1
+    assert tiles_body["escalations"][0]["tenant_id"] == "tiles"
+    # Без tenant — прежнее поведение: данные обоих магазинов вместе.
+    assert {
+        item["order_id"] for item in both.json()["pending_hitl"]
+    } == {"demo-order-paid-0001", "demo-tiles-paid-0001"}
+
+
+async def test_rop_sessions_isolates_tenants(tmp_path: Path) -> None:
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        await client.post("/api/demo/reset", params={"seed_night": "true"})
+        lumber = await client.get("/api/rop/sessions", params={"tenant": "lumber"})
+        tiles = await client.get("/api/rop/sessions", params={"tenant": "tiles"})
+        both = await client.get("/api/rop/sessions")
+
+    lumber_rows = lumber.json()
+    tiles_rows = tiles.json()
+    assert len(lumber_rows) == 4
+    assert all(row["tenant_id"] == "lumber" for row in lumber_rows)
+    assert len(tiles_rows) == 2
+    assert all(row["tenant_id"] == "tiles" for row in tiles_rows)
+    assert len(both.json()) == 6
+
+
+async def test_rop_escalations_isolates_tenants(tmp_path: Path) -> None:
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        await client.post("/api/demo/reset", params={"seed_night": "true"})
+        lumber = await client.get("/api/rop/escalations", params={"tenant": "lumber"})
+        tiles = await client.get("/api/rop/escalations", params={"tenant": "tiles"})
+
+    assert lumber.json()["items"] == []
+    tiles_items = tiles.json()["items"]
+    assert len(tiles_items) == 1
+    assert tiles_items[0]["tenant_id"] == "tiles"
+
+
+async def test_moysklad_status_isolates_tenants(tmp_path: Path) -> None:
+    """Счётчики МойСклад и активные резервы фильтруются по магазину."""
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        await client.post("/api/demo/reset", params={"seed_night": "true"})
+        lumber = await client.get("/api/moysklad/status", params={"tenant": "lumber"})
+        tiles = await client.get("/api/moysklad/status", params={"tenant": "tiles"})
+        unknown = await client.get("/api/moysklad/status", params={"tenant": "nope"})
+
+    assert lumber.status_code == 200
+    assert tiles.status_code == 200
+    assert unknown.status_code == 400
+    assert "неизвестный тенант" in unknown.json()["detail"]
+    # Резервы обоих магазинов не смешиваются, а аккаунт честно помечен общим.
+    assert tiles.json()["active_reservations"] == 1
+    assert lumber.json()["active_reservations"] > tiles.json()["active_reservations"]
+    assert tiles.json()["shared_account"] is True
+
+
+async def test_tenant_endpoints_reject_unknown_tenant(tmp_path: Path) -> None:
+    """Неизвестный tenant → 400 на всех tenant-scoped маршрутах."""
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        unknown = {"tenant": "nope"}
+        dashboard = await client.get("/api/rop/dashboard", params=unknown)
+        sessions = await client.get("/api/rop/sessions", params=unknown)
+        escalations = await client.get("/api/rop/escalations", params=unknown)
+        hitl = await client.get("/api/hitl/requests", params=unknown)
+        chat = await client.post(
+            "/api/rop/chat", json={"message": "Привет", "tenant": "nope"}
+        )
+
+    for response in (dashboard, sessions, escalations, hitl, chat):
+        assert response.status_code == 400
+        assert "неизвестный тенант" in response.json()["detail"]
+
+
+async def test_rop_chat_uses_tenant_agent(tmp_path: Path) -> None:
+    """Чат с tenant=tiles идёт через агента этого магазина."""
+    from types import SimpleNamespace
+
+    class FakeAgent:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        async def chat(self, session_id: str, message: str) -> Any:
+            self.calls.append((session_id, message))
+            return SimpleNamespace(
+                content="ответ магазина tiles",
+                steps=[],
+                degraded=False,
+                tool_trace=[],
+            )
+
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        fake = FakeAgent()
+        app.state.rop_agents["tiles"] = fake
+        response = await client.post(
+            "/api/rop/chat",
+            json={"message": "Сколько заказов?", "tenant": "tiles"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["content"] == "ответ магазина tiles"
+    assert len(fake.calls) == 1
+    assert fake.calls[0][1] == "Сколько заказов?"
+
+
+async def test_demo_reset_night_seeds_both_tenants(tmp_path: Path) -> None:
+    """Ночной сброс создаёт синтетику обоих магазинов; платежи — с demo-."""
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        reset = await client.post("/api/demo/reset", params={"seed_night": "true"})
+        assert reset.status_code == 200
+        conn = app.state.conn
+        for tenant_id in ("lumber", "tiles"):
+            rows = conn.execute(
+                "SELECT yookassa_payment_id FROM orders WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchall()
+            assert rows
+            assert all(str(row[0]).startswith("demo-") for row in rows)
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM escalations WHERE tenant_id = 'tiles'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_escalation_unique_index_migrates_with_tenant(tmp_path: Path) -> None:
+    """Старый индекс без tenant пересоздаётся; миграция идемпотентна."""
+    connection = connect(tmp_path / "data" / "app.db")
+    try:
+        init_schema(connection)
+        # Имитируем прежнюю базу: уникальность только по сессии и причине.
+        connection.execute("DROP INDEX idx_escalations_open_unique")
+        connection.execute(
+            "CREATE UNIQUE INDEX idx_escalations_open_unique "
+            "ON escalations(session_id, reason) WHERE status = 'open'"
+        )
+        connection.execute(
+            "INSERT INTO escalations (escalation_id, tenant_id, session_id, reason, "
+            "status, created_at) VALUES ('e-lumber', 'lumber', 's1', 'r1', "
+            "'open', '2026-01-01T00:00:00+00:00')"
+        )
+        connection.commit()
+
+        init_schema(connection)
+        # После миграции та же причина у другого магазина — отдельная заявка.
+        connection.execute(
+            "INSERT INTO escalations (escalation_id, tenant_id, session_id, reason, "
+            "status, created_at) VALUES ('e-tiles', 'tiles', 's1', 'r1', "
+            "'open', '2026-01-01T00:00:00+00:00')"
+        )
+        connection.commit()
+        assert (
+            connection.execute("SELECT COUNT(*) FROM escalations").fetchone()[0] == 2
+        )
+
+        # Повторная миграция не рушится и не теряет строки.
+        init_schema(connection)
+        info = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA index_info(idx_escalations_open_unique)"
+            )
+        }
+        assert info == {"tenant_id", "session_id", "reason"}
+        assert (
+            connection.execute("SELECT COUNT(*) FROM escalations").fetchone()[0] == 2
+        )
+    finally:
+        connection.close()

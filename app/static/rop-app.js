@@ -5,6 +5,7 @@
 
 const KEY_STORE = "rop.adminKey";
 const OPERATOR_STORE = "rop.operatorSecret";
+const TENANT_STORE = "overnight_rop_tenant";
 const ROP_PREFIX = "rop-";
 const AUTO_REFRESH_MS = 10000;
 const CHAT_TIMEOUT_MS = 100000;
@@ -45,6 +46,7 @@ const state = {
   activeTab: "requests",
   autoTimer: null,
   ropSessionId: null,
+  ropSessionIds: new Map(),
   chatBusy: false,
   loading: false,
   demoMode: false,
@@ -53,6 +55,10 @@ const state = {
   requestsSignature: null,
   pendingRefresh: false,
   sessionDetailSignature: null,
+  tenants: [],
+  tenantsById: {},
+  defaultTenantId: null,
+  activeTenantId: null,
 };
 
 const els = {};
@@ -348,7 +354,7 @@ function handleLoadError(error, silent, message) {
 async function attemptLogin(key) {
   let response;
   try {
-    response = await fetch("/api/rop/dashboard", { headers: { "X-Admin-Key": key } });
+    response = await fetch(withTenant("/api/rop/dashboard"), { headers: { "X-Admin-Key": key } });
   } catch (error) {
     return { ok: false, message: "Нет связи с сервером — проверьте, что сервер запущен." };
   }
@@ -424,6 +430,7 @@ function logout(message) {
   state.selectedSession = null;
   state.logs = [];
   state.ropSessionId = null;
+  if (state.ropSessionIds) state.ropSessionIds.clear();
   state.requestsSignature = null;
   state.pendingRefresh = false;
   state.sessionDetailSignature = null;
@@ -545,7 +552,11 @@ function renderDigest(digest) {
   } else {
     els.digestText.textContent = "Сводки пока нет.";
   }
-  els.digestTs.textContent = data.ts ? fmtDateTime(data.ts) : "";
+  const ts = data.ts ? fmtDateTime(data.ts) : "";
+  // Сводку формирует общий воркер по всем магазинам: помечаем, чтобы
+  // выбранный магазин не читался как фильтр этой карточки.
+  const scope = state.activeTenantId ? "общая по всем магазинам" : "";
+  els.digestTs.textContent = [ts, scope].filter(Boolean).join(" · ");
 }
 
 /* ---------- МойСклад и быстрые действия РОПа ---------- */
@@ -636,7 +647,7 @@ async function loadMoyskladStatus(silent) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const data = await api("/api/moysklad/status", { signal: controller.signal });
+    const data = await api(withTenant("/api/moysklad/status"), { signal: controller.signal });
     state.msStatus = data;
     state.msError = null;
     renderMoysklad();
@@ -788,7 +799,7 @@ async function runQuickCommand(kind) {
 async function loadDashboard(silent) {
   let dashboard;
   try {
-    dashboard = await api("/api/rop/dashboard");
+    dashboard = await api(withTenant("/api/rop/dashboard"));
   } catch (error) {
     handleLoadError(error, silent, "Не удалось загрузить дашборд");
     return;
@@ -819,15 +830,200 @@ function updateRequestBadge(pending) {
 
 /* ---------- escalations ---------- */
 
-/* Понятные имена демо-магазинов вместо технического tenant_id. */
-const TENANT_LABELS = {
-  lumber: "Лесобаза Север",
-  tiles: "ГранитПро",
-};
+/* ---------- tenants ---------- */
 
+/* Понятное имя магазина из публичного `/api/tenants` с мягким откатом на id. */
 function tenantLabel(tenantId) {
   const key = String(tenantId || "");
-  return TENANT_LABELS[key] || key || "—";
+  const item = state.tenantsById[key];
+  if (item) return item.brand_name || item.display_name || key;
+  return key || "—";
+}
+
+/* Добавить `tenant` к URL, сохранив существующую query-строку. */
+function withTenant(url) {
+  const tenantId = state.activeTenantId;
+  if (!tenantId) return url;
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}tenant=${encodeURIComponent(tenantId)}`;
+}
+
+async function loadTenants() {
+  try {
+    const response = await fetch("/api/tenants", {
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    const list = data && Array.isArray(data.tenants) ? data.tenants : [];
+    state.tenants = list;
+    state.tenantsById = {};
+    list.forEach((tenant) => {
+      if (tenant && tenant.tenant_id) state.tenantsById[tenant.tenant_id] = tenant;
+    });
+    state.defaultTenantId =
+      (data && data.default_tenant_id) || (list[0] && list[0].tenant_id) || null;
+  } catch (error) {
+    state.tenants = [];
+    state.tenantsById = {};
+    state.defaultTenantId = null;
+  }
+}
+
+function resolveActiveTenantId() {
+  const known = state.tenantsById;
+  let fromUrl = null;
+  try {
+    fromUrl = new URL(window.location.href).searchParams.get("tenant");
+  } catch (error) {
+    fromUrl = null;
+  }
+  let stored = null;
+  try {
+    stored = localStorage.getItem(TENANT_STORE);
+  } catch (error) {
+    stored = null;
+  }
+  const candidates = [fromUrl, stored, state.defaultTenantId];
+  for (const candidate of candidates) {
+    if (candidate && known[candidate]) return candidate;
+  }
+  const first = state.tenants[0];
+  if (first) return first.tenant_id;
+  return fromUrl || stored || state.defaultTenantId || null;
+}
+
+/* Обновить `?tenant=` в адресной строке, сохранив остальные параметры. */
+function updateUrlTenant(tenantId) {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("tenant") === String(tenantId)) return;
+    url.searchParams.set("tenant", String(tenantId));
+    history.replaceState(null, "", url.toString());
+  } catch (error) {
+    /* replaceState недоступен — не критично. */
+  }
+}
+
+function renderTenantSwitch() {
+  if (!els.tenantSwitch) return;
+  const list = state.tenants;
+  if (list.length <= 1) {
+    els.tenantSwitch.replaceChildren();
+    els.tenantSwitch.classList.add("hidden");
+    return;
+  }
+  els.tenantSwitch.classList.remove("hidden");
+  els.tenantSwitch.replaceChildren(
+    ...list.map((tenant) => {
+      const id = tenant.tenant_id;
+      const isActive = id === state.activeTenantId;
+      const pill = el("button", {
+        className: `tenant-pill${isActive ? " is-active" : ""}`,
+        text: tenantLabel(id),
+        attrs: {
+          type: "button",
+          "aria-pressed": isActive ? "true" : "false",
+          "data-tenant": id,
+          title: tenant.tagline || tenant.display_name || id,
+        },
+      });
+      pill.addEventListener("click", () => switchTenant(id));
+      return pill;
+    })
+  );
+}
+
+function renderBrandSub() {
+  if (!els.brandSub) return;
+  const name = state.activeTenantId ? tenantLabel(state.activeTenantId) : "";
+  els.brandSub.textContent = name ? `${name} · руководитель · ops` : "руководитель · ops";
+}
+
+function ensureTenantNote(card) {
+  if (!card) return null;
+  const head = card.querySelector(".card-head");
+  let note = card.querySelector(".tenant-note");
+  if (!note) {
+    note = el("div", { className: "tenant-note" });
+    if (head) card.insertBefore(note, head.nextSibling);
+    else card.appendChild(note);
+  }
+  return note;
+}
+
+function renderTenantNotes() {
+  const note = "Аккаунты ЮKassa и МойСклад общие для демо-стенда";
+  const msCard = $(".ms-card");
+  const msNote = ensureTenantNote(msCard);
+  if (msNote) msNote.textContent = note;
+  const chatCard = $("#panel-chat .chat-card");
+  const chatNote = ensureTenantNote(chatCard);
+  if (chatNote) chatNote.textContent = note;
+}
+
+/* Сброс состояния панели при переключении магазина: данные и диалоги
+   разных магазинов не должны смешиваться в одном экране. */
+function resetTenantView() {
+  state.dashboard = null;
+  state.sessions = [];
+  state.selectedSession = null;
+  state.sessionDetailSignature = null;
+  state.msStatus = null;
+  state.msError = null;
+  state.requestsSignature = null;
+  state.pendingRefresh = false;
+  if (els.chatLog) els.chatLog.replaceChildren();
+  if (els.sessionDetail) {
+    els.sessionDetail.replaceChildren(
+      el("p", { className: "muted", text: "Выберите диалог слева." })
+    );
+  }
+  if (els.sessionList) {
+    els.sessionList.replaceChildren(el("p", { className: "muted", text: "Загрузка…" }));
+  }
+  if (els.kpi) els.kpi.replaceChildren();
+  if (els.funnel) els.funnel.replaceChildren();
+  if (els.digestText) els.digestText.textContent = "Сводки пока нет.";
+  if (els.digestTs) els.digestTs.textContent = "";
+  if (els.msBody) {
+    els.msBody.replaceChildren(el("p", { className: "muted", text: "Загрузка…" }));
+  }
+}
+
+/* Применить активный магазин: тема, пилюля, URL, подписи, чат-сессия. */
+function applyTenant(tenantId) {
+  const changed = state.activeTenantId !== tenantId;
+  state.activeTenantId = tenantId;
+
+  if (tenantId) {
+    document.body.dataset.tenant = tenantId;
+    try {
+      localStorage.setItem(TENANT_STORE, tenantId);
+    } catch (error) {
+      /* localStorage недоступен — не критично. */
+    }
+    updateUrlTenant(tenantId);
+  } else {
+    delete document.body.dataset.tenant;
+  }
+
+  if (changed) {
+    // Диалог РОПа у каждого магазина свой: поднимаем сохранённую сессию.
+    state.ropSessionId = tenantId ? state.ropSessionIds.get(tenantId) || null : null;
+    resetTenantView();
+  }
+
+  renderTenantSwitch();
+  renderBrandSub();
+  renderTenantNotes();
+}
+
+async function switchTenant(tenantId) {
+  if (!tenantId || tenantId === state.activeTenantId) return;
+  applyTenant(tenantId);
+  if (!state.loggedIn) return;
+  await initialLoad();
 }
 
 function updateEscalationBadge(count) {
@@ -901,7 +1097,9 @@ async function resolveEscalation(escalationId, button) {
   if (button) button.disabled = true;
   try {
     await api(
-      `/api/rop/escalations/${encodeURIComponent(String(escalationId))}/resolve`,
+      withTenant(
+        `/api/rop/escalations/${encodeURIComponent(String(escalationId))}/resolve`
+      ),
       { method: "POST", body: { note: "закрыто из панели" } }
     );
     toast("Эскалация закрыта", "success");
@@ -1202,7 +1400,7 @@ async function loadRequests(silent, force) {
   const status = state.requestStatus;
   const query = status ? `?status=${encodeURIComponent(status)}` : "";
   try {
-    const requests = await api(`/api/hitl/requests${query}`);
+    const requests = await api(withTenant(`/api/hitl/requests${query}`));
     renderRequests(requests);
   } catch (error) {
     handleLoadError(error, silent, "Не удалось загрузить заявки");
@@ -1437,7 +1635,7 @@ function dashboardChannel(channel) {
 
 async function loadSessions(silent) {
   try {
-    const sessions = await api("/api/rop/sessions");
+    const sessions = await api(withTenant("/api/rop/sessions"));
     state.sessions = Array.isArray(sessions) ? sessions : [];
     renderSessionList();
   } catch (error) {
@@ -1467,7 +1665,7 @@ async function refreshSelectedSession(silent) {
   if (!sessionId) return;
   if (hasTextSelection() || isTypingOnDialogsTab()) return;
   try {
-    const detail = await api(`/api/rop/sessions/${encodeURIComponent(sessionId)}`);
+    const detail = await api(withTenant(`/api/rop/sessions/${encodeURIComponent(sessionId)}`));
     if (state.selectedSession !== sessionId) return;
     if (hasTextSelection() || isTypingOnDialogsTab()) return;
     renderSessionDetail(detail);
@@ -1482,7 +1680,7 @@ async function selectSession(sessionId) {
   renderSessionList();
   els.sessionDetail.replaceChildren(el("p", { className: "muted", text: "Загрузка диалога…" }));
   try {
-    const detail = await api(`/api/rop/sessions/${encodeURIComponent(sessionId)}`);
+    const detail = await api(withTenant(`/api/rop/sessions/${encodeURIComponent(sessionId)}`));
     renderSessionDetail(detail);
   } catch (error) {
     if (error.status === 401) return;
@@ -1638,10 +1836,15 @@ async function sendChat(text) {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
+  const tenantId = state.activeTenantId;
+  // Ответ другого магазина не должен попасть в чат уже выбранного: смена
+  // магазина во время запроса сбрасывает диалог, а запоздавший ответ — нет.
+  const staleTenant = () => tenantId !== state.activeTenantId;
   let response = null;
   try {
     const body = { message: message };
     if (state.ropSessionId) body.session_id = state.ropSessionId;
+    if (tenantId) body.tenant = tenantId;
     response = await api("/api/rop/chat", {
       method: "POST",
       body: body,
@@ -1649,13 +1852,21 @@ async function sendChat(text) {
     });
     if (response && response.session_id) {
       const sessionId = String(response.session_id);
-      state.ropSessionId = sessionId.startsWith(ROP_PREFIX) ? sessionId : `${ROP_PREFIX}${sessionId}`;
+      const normalized = sessionId.startsWith(ROP_PREFIX)
+        ? sessionId
+        : `${ROP_PREFIX}${sessionId}`;
+      if (tenantId) state.ropSessionIds.set(tenantId, normalized);
+      if (staleTenant()) return response;
+      state.ropSessionId = normalized;
     }
+    if (staleTenant()) return response;
     chatBubble("assistant", (response && response.content) || "(пустой ответ)");
     if (response) appendToolTrace(response.tool_trace, response.degraded, response.steps);
   } catch (error) {
     response = null;
-    if (error && error.name === "AbortError") {
+    if (staleTenant()) {
+      // Магазин переключён — ошибка старого запроса не относится к новому чату.
+    } else if (error && error.name === "AbortError") {
       chatBubble("system", "Агент не ответил за 100 секунд — попробуйте ещё раз.");
     } else if (error.status !== 401) {
       chatBubble("system", `Ошибка: ${error.detail || error.message}`);
@@ -1836,6 +2047,7 @@ async function runReset() {
     state.selectedSession = null;
     state.logs = [];
     state.ropSessionId = null;
+    if (state.ropSessionIds) state.ropSessionIds.clear();
     state.requestsSignature = null;
     state.pendingRefresh = false;
     state.sessionDetailSignature = null;
@@ -2048,6 +2260,8 @@ function bindEvents() {
 }
 
 function cacheElements() {
+  els.tenantSwitch = $("#stand-tenant-switch");
+  els.brandSub = $(".brand-sub");
   els.loginScreen = $("#login-screen");
   els.loginForm = $("#login-form");
   els.adminKey = $("#admin-key");
@@ -2102,6 +2316,8 @@ function cacheElements() {
 async function bootstrap() {
   cacheElements();
   bindEvents();
+  await loadTenants();
+  applyTenant(resolveActiveTenantId());
   if (await probeOpenDashboard()) {
     enterDemo();
     await initialLoad();

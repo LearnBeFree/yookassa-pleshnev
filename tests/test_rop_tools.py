@@ -674,3 +674,82 @@ async def test_get_order_receipts_passes_cursor(
 
     assert result["source"] == "mcp"
     assert fake.receipts_calls[0]["cursor"] == "cursor-2"
+
+# --- tenant-фильтр read-only инструментов ----------------------------------
+
+
+def _tenant_router(
+    conn: sqlite3.Connection,
+    catalog: Catalog,
+    carts: CartService,
+    tenant_id: str,
+) -> RopToolRouter:
+    hitl = HitlService(conn, catalog, carts, None, None)
+    return RopToolRouter(
+        conn, None, hitl, lambda: {}, tenant_id=tenant_id, tenant_name=tenant_id
+    )
+
+
+def _seed_two_tenants(conn: sqlite3.Connection) -> None:
+    """По одному оплаченному и одному неоплаченному заказу в каждом домене."""
+    now = utc_now_iso()
+    for tenant_id, prefix in (("lumber", "l"), ("tiles", "t")):
+        conn.execute(
+            "INSERT INTO sessions (session_id, role, channel, tenant_id, created_at) "
+            "VALUES (?, 'client', 'widget', ?, ?)",
+            (f"{prefix}-s", tenant_id, now),
+        )
+        conn.execute(
+            "INSERT INTO orders (order_id, session_id, status, total_rub, tenant_id, "
+            "yookassa_payment_id, ms_sync_status, created_at, updated_at) "
+            "VALUES (?, ?, 'paid', 1000, ?, ?, 'synced', ?, ?)",
+            (f"{prefix}-paid", f"{prefix}-s", tenant_id, f"demo-{prefix}", now, now),
+        )
+        conn.execute(
+            "INSERT INTO orders (order_id, session_id, status, total_rub, tenant_id, "
+            "yookassa_payment_id, ms_sync_status, created_at, updated_at) "
+            "VALUES (?, ?, 'pending_payment', 500, ?, ?, 'not_configured', ?, ?)",
+            (f"{prefix}-pending", f"{prefix}-s", tenant_id, f"pay-{prefix}", now, now),
+        )
+    conn.commit()
+
+
+def test_router_tenant_filters_local_tools(
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService
+) -> None:
+    _seed_two_tenants(conn)
+    tiles = _tenant_router(conn, catalog, carts, "tiles")
+
+    unpaid = tiles._get_unpaid()  # noqa: SLF001 — прямой вызов локального тула
+    assert [row["order_id"] for row in unpaid["unpaid"]] == ["t-pending"]
+
+    funnel = tiles._get_funnel({})  # noqa: SLF001
+    assert funnel["funnel"]["orders"] == 2
+    assert funnel["funnel"]["paid_total_rub"] == pytest.approx(1000.0)
+
+
+async def test_router_tenant_filters_ms_sync_stats(
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService
+) -> None:
+    _seed_two_tenants(conn)
+    tiles = _tenant_router(conn, catalog, carts, "tiles")
+
+    result = await tiles.dispatch("get_moysklad_status", {}, SESSION)
+
+    assert result["orders"] == {"synced": 1, "failed": 0, "not_configured": 1}
+    assert result["shared_account"] is True
+
+
+async def test_router_tenant_reconcile_marks_shared_account(
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService
+) -> None:
+    _seed_two_tenants(conn)
+    tiles = _tenant_router(conn, catalog, carts, "tiles")
+
+    result = await tiles.dispatch("reconcile_night_finance", {}, SESSION)
+
+    assert result["tenant_id"] == "tiles"
+    assert result["shared_account"] is True
+    # MCP без клиента: сверка честно недоступна, локальные заказы — только tiles.
+    assert result["reconciliation"]["payments_available"] is False
+    assert result["reconciliation"]["local_without_payment"] == []

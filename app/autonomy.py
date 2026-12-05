@@ -60,6 +60,7 @@ from app.ports import (
     OrderStatus,
     ReminderPort,
     SqliteDialogStore,
+    SqliteEscalationAdapter,
     SqliteInventoryAdapter,
     SqliteOrderAdapter,
     SqliteReservationAdapter,
@@ -619,6 +620,13 @@ NIGHT_SEED_PAID_PAYMENT = "demo-paid-0001"
 NIGHT_SEED_PENDING_PAYMENT = "demo-pending-0002"
 NIGHT_SEED_PENDING_URL = "https://demo.example/pay/0002"
 
+# Синтетика второго магазина (керамогранит «ГранитПро»). Префикс `demo-`
+# в payment_id держит платёжный воркер от ложных MCP-вызовов по несуществующему
+# платежу песочницы.
+TILES_SEED_PAID_ORDER = "demo-tiles-paid-0001"
+TILES_SEED_PENDING_ORDER = "demo-tiles-pending-0002"
+TILES_SEED_PENDING_URL = "https://demo.example/pay/tiles-0002"
+
 
 def _seed_session(
     conn: sqlite3.Connection,
@@ -627,12 +635,13 @@ def _seed_session(
     channel: str = "widget",
     client_name: str = "",
     client_contact: str = "",
+    tenant_id: str = "lumber",
 ) -> None:
     """Клиентская сессия с меткой времени в прошлом и (опционально) контактом."""
     conn.execute(
         "INSERT INTO sessions (session_id, role, channel, client_name, client_contact, "
-        "created_at) VALUES (?, 'client', ?, ?, ?, ?)",
-        (session_id, channel, client_name, client_contact, created_at),
+        "tenant_id, created_at) VALUES (?, 'client', ?, ?, ?, ?, ?)",
+        (session_id, channel, client_name, client_contact, tenant_id, created_at),
     )
 
 
@@ -694,6 +703,7 @@ def _seed_order(
     paid_rub: float = 0.0,
     remaining_rub: float = 0.0,
     reservation_expires_at: str | None = None,
+    tenant_id: str = "lumber",
 ) -> Order:
     """Заказ со снимком позиций и меткой времени в прошлом.
 
@@ -718,11 +728,205 @@ def _seed_order(
         remaining_rub=remaining_rub,
         reservation_expires_at=reservation_expires_at,
         items=[item.model_copy(deep=True) for item in items],
+        tenant_id=tenant_id,
         created_at=created_at,
         updated_at=created_at,
     )
     SqliteOrderAdapter(conn).create_order(order, commit=False)
     return order
+
+
+def _seed_tiles_night(
+    conn: sqlite3.Connection,
+    catalog: Catalog,
+    stamp: str,
+    reserve_expiry: str,
+) -> list[str]:
+    """Синтетика второго магазина: оплаченный заказ и заказ в ожидании.
+
+    Возвращает `session_id` созданных сессий. Данные керамогранита строятся
+    тем же калькулятором, что и корзина клиента, поэтому суммы и услуги
+    раскроя совпадают с расчётом витрины.
+    """
+    tile = catalog.lumber_by_sku("TILE-600-600")
+    tile_long = catalog.lumber_by_sku("TILE-600-1200")
+    cut = catalog.service_by_sku("TILE-CUT")
+    glue = catalog.piece_good_by_sku("GLUE-25")
+    grout = catalog.piece_good_by_sku("GROUT-2")
+
+    def tile_items(length_mm: int, pieces: int) -> list[CartItem]:
+        """Керамогранит с услугой резки от его габаритов."""
+        board = CartItem(
+            kind="lumber",
+            sku=tile.sku,
+            length_mm=length_mm,
+            pieces=pieces,
+            line=price_line(tile, pieces, "pi", length_mm),
+        )
+        cut_item = CartItem(
+            kind="service",
+            sku=cut.sku,
+            parent_sku=tile.sku,
+            length_mm=length_mm,
+            pieces=pieces,
+            line=service_lines(tile.dimensions(length_mm), pieces, [cut])[0],
+        )
+        return [board, cut_item]
+
+    def long_tile_items(pieces: int) -> list[CartItem]:
+        """Керамогранит крупного формата без услуги."""
+        return [
+            CartItem(
+                kind="lumber",
+                sku=tile_long.sku,
+                length_mm=1200,
+                pieces=pieces,
+                line=price_line(tile_long, pieces, "pi", 1200),
+            )
+        ]
+
+    def piece_item(sku: str, pieces: int) -> CartItem:
+        """Штучный товар (клей, затирка) в нужном количестве."""
+        good = glue if sku == glue.sku else grout
+        return CartItem(
+            kind="piece",
+            sku=good.sku,
+            pieces=pieces,
+            line=price_line(good, pieces),
+        )
+
+    session_paid = f"night-tiles-{uuid.uuid4().hex[:12]}"
+    session_pending = f"night-tiles-{uuid.uuid4().hex[:12]}"
+
+    # (A) оплаченный депозит: 40 плиток 60×60, резка и 4 мешка клея.
+    paid_items = (
+        tile_items(600, 40) + [piece_item(glue.sku, 4)]
+    )
+    paid_total = order_total([item.line for item in paid_items])
+    deposit = min(paid_total, max(3000.0, _round2(paid_total * 0.20)))
+    remaining = _round2(paid_total - deposit)
+    _seed_session(
+        conn,
+        session_paid,
+        stamp,
+        client_name="Сергей М.",
+        client_contact="+7 999 000-11-22",
+        tenant_id="tiles",
+    )
+    _seed_messages(
+        conn,
+        session_paid,
+        stamp,
+        [
+            (
+                "user",
+                "Нужен керамогранит 60×60 на санузел, с резкой и клеем",
+            ),
+            (
+                "assistant",
+                "Подобрал 40 плиток 60×60, резку под 45° и клей. "
+                "Депозит получен, заказ передан в сборку и доставку.",
+            ),
+            ("user", "Оплатил депозит, спасибо"),
+        ],
+    )
+    _seed_cart(conn, session_paid, paid_items, stamp)
+    _seed_order(
+        conn,
+        order_id=TILES_SEED_PAID_ORDER,
+        session_id=session_paid,
+        status="paid",
+        items=paid_items,
+        created_at=stamp,
+        payment_id=TILES_SEED_PAID_ORDER,
+        payment_status="succeeded",
+        payment_mode="deposit",
+        deposit_rub=deposit,
+        paid_rub=deposit,
+        remaining_rub=remaining,
+        reservation_expires_at=reserve_expiry,
+        tenant_id="tiles",
+    )
+    # Открытая заявка: клиент просит 36 плиток вместо 40.
+    proposed = tile_items(600, 36) + [piece_item(glue.sku, 4)]
+    old_total = order_total([item.line for item in paid_items])
+    new_total = order_total([item.line for item in proposed])
+    conn.execute(
+        "INSERT INTO order_change_requests (request_id, order_id, session_id, kind, status, "
+        "reason, old_items_json, proposed_items_json, old_total_rub, new_total_rub, "
+        "delta_rub, resolution_type, created_at, updated_at) "
+        "VALUES (?, ?, ?, 'modify', 'pending_approval', ?, ?, ?, ?, ?, ?, 'refund', ?, ?)",
+        (
+            f"night-tiles-req-{uuid.uuid4().hex[:12]}",
+            TILES_SEED_PAID_ORDER,
+            session_paid,
+            "клиент просит уменьшить плитку с 40 до 36",
+            _items_json(paid_items),
+            _items_json(proposed),
+            old_total,
+            new_total,
+            _round2(new_total - old_total),
+            stamp,
+            stamp,
+        ),
+    )
+
+    # (B) неоплаченный заказ со ссылкой: 20 плиток 60×120 и затирка.
+    pending_items = long_tile_items(20) + [piece_item(grout.sku, 2)]
+    pending_total = order_total([item.line for item in pending_items])
+    _seed_session(
+        conn,
+        session_pending,
+        stamp,
+        client_name="Анна К.",
+        client_contact="+7 999 000-22-11",
+        tenant_id="tiles",
+    )
+    _seed_messages(
+        conn,
+        session_pending,
+        stamp,
+        [
+            ("user", "Сколько стоит керамогранит 60×120 и затирка?"),
+            ("assistant", "Сформировал ссылку на оплату, жду оплаты."),
+        ],
+    )
+    _seed_cart(conn, session_pending, pending_items, stamp)
+    _seed_order(
+        conn,
+        order_id=TILES_SEED_PENDING_ORDER,
+        session_id=session_pending,
+        status="pending_payment",
+        items=pending_items,
+        created_at=stamp,
+        payment_id=TILES_SEED_PENDING_ORDER,
+        confirmation_url=TILES_SEED_PENDING_URL,
+        payment_status="pending",
+        remaining_rub=pending_total,
+        reservation_expires_at=reserve_expiry,
+        tenant_id="tiles",
+    )
+    # Активная ночная бронь на заказ в ожидании оплаты (крупный формат):
+    # остаток ходового керамогранита 60×60 остаётся доступен демо-клиенту.
+    SqliteReservationAdapter(conn).reserve(
+        TILES_SEED_PENDING_ORDER,
+        session_pending,
+        [("TILE-600-1200", 1200, 20)],
+        reserve_expiry,
+        SqliteInventoryAdapter(conn),
+        commit=False,
+    )
+
+    # Открытая эскалация второго магазина: видна на вкладке при переключении.
+    SqliteEscalationAdapter(conn).create(
+        "tiles",
+        session_paid,
+        "custom-layout-discount",
+        "Клиент просит нестандартную раскладку со скидкой на объём.",
+        client_contact="+7 999 000-11-22",
+    )
+    conn.commit()
+    return [session_paid, session_pending]
 
 
 def build_night_seed(
@@ -949,6 +1153,16 @@ def build_night_seed(
     )
 
     conn.commit()
+    # Второй магазин сидится только при мультитенантном профиле: legacy-вызов
+    # без `profiles` остаётся одним тенантом с прежними четырьмя сессиями.
+    tiles_catalog: Catalog | None = None
+    if profiles is not None:
+        for profile_catalog, _, profile_tenant in profiles:
+            if profile_tenant == "tiles":
+                tiles_catalog = profile_catalog
+                break
+    if tiles_catalog is not None:
+        _seed_tiles_night(conn, tiles_catalog, stamp, reserve_expiry)
     return [session_a, session_b, session_c, session_d]
 
 

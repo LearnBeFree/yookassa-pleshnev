@@ -209,11 +209,18 @@ class HitlService:
                 return request
         return None
 
-    def list_requests(self, status: str | None = None) -> list[ChangeRequest]:
-        """Заявки (новые первыми), опционально только с указанным статусом."""
+    def list_requests(
+        self, status: str | None = None, tenant_id: str | None = None
+    ) -> list[ChangeRequest]:
+        """Заявки (новые первыми), опционально только с указанным статусом.
+
+        `tenant_id` ограничивает выборку заявками магазина: тенант заявки
+        берётся из её заказа.
+        """
+        requests = self._requests.list_all(tenant_id=tenant_id)
         if status is None:
-            return self._requests.list_all()
-        return [request for request in self._requests.list_all() if request.status == status]
+            return requests
+        return [request for request in requests if request.status == status]
 
     def audit_log(self, limit: int = 100) -> list[dict[str, Any]]:
         """Последние записи аудит-лога (новые первыми)."""

@@ -786,6 +786,73 @@ def test_night_seed_profiles_preserve_other_tenants(
     )
 
 
+def test_night_seed_profiles_seeds_second_tenant(
+    conn: sqlite3.Connection, catalog: Catalog
+) -> None:
+    """С профилем второго магазина ночной сид наполняет оба тенанта."""
+    tiles_catalog = Catalog.load(CONFIG_DIR / "tenants" / "tiles" / "catalog.json")
+    lumber_kb = load_kb_articles(CONFIG_DIR / "kb.json")
+    tiles_kb = load_kb_articles(CONFIG_DIR / "tenants" / "tiles" / "kb.json")
+    profiles = [(catalog, lumber_kb, "lumber"), (tiles_catalog, tiles_kb, "tiles")]
+
+    legacy = build_night_seed(conn, catalog, lumber_kb)
+    assert len(legacy) == 4
+    # Legacy-вызов без профиля сидит только lumber.
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM sessions WHERE tenant_id = 'tiles'"
+        ).fetchone()[0]
+        == 0
+    )
+
+    sessions = build_night_seed(conn, catalog, lumber_kb, profiles=profiles)
+    assert len(sessions) == 4
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM sessions WHERE tenant_id = 'tiles'"
+        ).fetchone()[0]
+        == 2
+    )
+    # У обоих магазинов есть заказы; все синтетические платежи — с `demo-`.
+    for tenant_id in ("lumber", "tiles"):
+        orders = conn.execute(
+            "SELECT yookassa_payment_id FROM orders WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchall()
+        assert orders
+        for row in orders:
+            assert str(row[0]).startswith("demo-")
+    tiles_paid = conn.execute(
+        "SELECT status, payment_mode, total_rub FROM orders "
+        "WHERE order_id = 'demo-tiles-paid-0001' AND tenant_id = 'tiles'"
+    ).fetchone()
+    assert tiles_paid is not None
+    assert tiles_paid["status"] == "paid"
+    assert tiles_paid["payment_mode"] == "deposit"
+    tiles_pending = conn.execute(
+        "SELECT status FROM orders WHERE order_id = 'demo-tiles-pending-0002' "
+        "AND tenant_id = 'tiles'"
+    ).fetchone()
+    assert tiles_pending is not None
+    assert tiles_pending["status"] == "pending_payment"
+    # Открытая заявка и эскалация второго магазина видны панели.
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM order_change_requests r JOIN orders o "
+            "ON o.order_id = r.order_id WHERE o.tenant_id = 'tiles' "
+            "AND r.status = 'pending_approval'"
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM escalations WHERE tenant_id = 'tiles' "
+            "AND status = 'open'"
+        ).fetchone()[0]
+        == 1
+    )
+
+
 # --- резервы: уборка, освобождение и деньги из REST ------------------------
 
 FAR_FUTURE = "2999-01-01T00:00:00+00:00"
