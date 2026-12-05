@@ -8,29 +8,14 @@ from pathlib import Path
 
 import pytest
 
+from app.db import connect, init_schema
 from app.observability import MASK, log_call, recent_calls, redact_params
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS external_call_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts TEXT NOT NULL,
-    service TEXT NOT NULL,
-    tool_name TEXT NOT NULL,
-    params_json TEXT NOT NULL DEFAULT '{}',
-    latency_ms INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    fallback_used INTEGER NOT NULL DEFAULT 0,
-    error_text TEXT
-);
-"""
 
 
 @pytest.fixture()
 def conn(tmp_path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(tmp_path / "app.db")
-    connection.row_factory = sqlite3.Row
-    connection.executescript(_SCHEMA)
-    connection.commit()
+    connection = connect(tmp_path / "app.db")
+    init_schema(connection)
     yield connection
     connection.close()
 
