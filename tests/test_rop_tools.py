@@ -812,6 +812,26 @@ async def test_router_tenant_filters_ms_sync_stats(
     assert result["shared_account"] is True
 
 
+def test_ms_sync_stats_ignores_demo_orders(
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService
+) -> None:
+    """Синтетические demo-заказы не считаются «не отправленными на склад»."""
+    _seed_two_tenants(conn)
+    now = utc_now_iso()
+    conn.execute(
+        "INSERT INTO orders (order_id, session_id, status, total_rub, tenant_id, "
+        "yookassa_payment_id, ms_sync_status, created_at, updated_at) "
+        "VALUES ('demo-order-test', 'l-s', 'paid', 100, 'lumber', "
+        "'demo-pay-test', 'not_configured', ?, ?)",
+        (now, now),
+    )
+    conn.commit()
+
+    lumber = _tenant_router(conn, catalog, carts, "lumber")
+
+    assert lumber._ms_sync_stats()["not_configured"] == 1  # noqa: SLF001
+
+
 async def test_router_tenant_reconcile_marks_shared_account(
     conn: sqlite3.Connection, catalog: Catalog, carts: CartService
 ) -> None:

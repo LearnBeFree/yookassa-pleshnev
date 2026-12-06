@@ -444,15 +444,23 @@ class RopToolRouter:
         return int(row["total"]) if row is not None else 0
 
     def _ms_sync_stats(self) -> dict[str, int]:
-        """Распределение заказов по статусу синхронизации с МойСклад."""
+        """Распределение заказов по статусу синхронизации с МойСклад.
+
+        Синтетические демо-заказы (demo-*) на склад не уходят по замыслу:
+        в счётчик «не отправлено» они не попадают, иначе подключённый склад
+        выглядел бы сломанным.
+        """
         stats = {"synced": 0, "failed": 0, "not_configured": 0}
-        tenant_clause = " WHERE tenant_id = ?" if self._tenant_id is not None else ""
+        demo_filter = (
+            "NOT (ms_sync_status = 'not_configured' AND order_id LIKE 'demo-%')"
+        )
+        tenant_clause = " AND tenant_id = ?" if self._tenant_id is not None else ""
         params: tuple[Any, ...] = (
             (self._tenant_id,) if self._tenant_id is not None else ()
         )
         rows = self._conn.execute(
-            "SELECT ms_sync_status, COUNT(*) AS total FROM orders"
-            f"{tenant_clause} GROUP BY ms_sync_status",
+            "SELECT ms_sync_status, COUNT(*) AS total FROM orders "
+            f"WHERE {demo_filter}{tenant_clause} GROUP BY ms_sync_status",
             params,
         ).fetchall()
         for row in rows:

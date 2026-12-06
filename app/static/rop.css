@@ -495,13 +495,17 @@ input, select, textarea { font: inherit; color: inherit; }
 .funnel {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0;
   min-height: 0;
+  /* Блоки прижаты к верхнему и нижнему краю карточки, свободная высота
+   * распределяется ровно между ними — её забирают связки-стрелки. */
+  justify-content: space-between;
 }
 
 .funnel-step {
   display: flex;
   flex-direction: column;
+  flex: 0 0 auto;
   gap: 4px;
   padding: 7px 9px;
   background: #f8fafd;
@@ -554,17 +558,45 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 
 .funnel-link {
-  height: 16px;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 18px;
   color: var(--muted);
   font-size: 12px;
 }
 
+/* Линия-стрелка тянется на всю высоту промежутка: чем больше свободного
+ * места между блоками, тем длиннее стрелка. Наконечник — внизу, у
+ * следующего блока. */
+.funnel-link::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  bottom: 10px;
+  width: 1px;
+  background: var(--line-strong);
+  transform: translateX(-50%);
+}
+
+/* Стрелка всегда на вертикальной оси карточки — независимо от ширины
+ * подписи конверсии справа. */
+.funnel-arrow {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  padding: 0 2px;
+  background: var(--panel);
+  line-height: 1;
+  font-size: 12px;
+}
+
 .funnel-conv {
+  position: absolute;
+  left: calc(50% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
   font-size: 11px;
   font-weight: 700;
   color: var(--accent);
@@ -956,6 +988,22 @@ input, select, textarea { font: inherit; color: inherit; }
   max-height: none;
   overflow-y: auto;
   padding: 6px 2px;
+  /* Мягкие белые края сверху и снизу: при прокрутке пузыри не обрезаются
+   * резкой линией, а плавно гаснут в фон карточки. */
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
 }
 
 .chat-bubble {
@@ -1011,9 +1059,39 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 .trace-row:last-child { border-bottom: none; }
 
-.chips { display: flex; gap: 7px; flex-wrap: wrap; }
+/* Быстрые вопросы — одна прокручиваемая строка: не переносится на вторую
+ * строку и не отнимает высоту у ленты чата. */
+.chips {
+  display: flex;
+  gap: 7px;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 1px 2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 10px,
+    #000 calc(100% - 10px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 10px,
+    #000 calc(100% - 10px),
+    transparent 100%
+  );
+}
+
+.chips::-webkit-scrollbar { display: none; }
 
 .chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
   border: 1px solid #cfe0f6;
   background: #f3f8ff;
   color: var(--accent-dark);
@@ -1025,14 +1103,17 @@ input, select, textarea { font: inherit; color: inherit; }
 
 .chip:hover { background: var(--accent-soft); }
 
-.chat-form { display: flex; gap: 9px; align-items: flex-end; }
+.chat-form { display: flex; flex: 0 0 auto; gap: 9px; align-items: stretch; }
 
+/* Поле ввода ровно по высоте кнопки: растягивается строкой формы,
+ * не тянется за содержимым и не ресайзится вручную. */
 .chat-input {
   flex: 1 1 auto;
-  resize: vertical;
-  min-height: 44px;
-  max-height: 160px;
-  padding: 10px 12px;
+  resize: none;
+  min-height: 0;
+  padding: 7px 12px;
+  line-height: 1.45;
+  overflow-y: auto;
   background: #fff;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
@@ -1268,7 +1349,7 @@ input, select, textarea { font: inherit; color: inherit; }
   .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dialogs-layout { grid-template-columns: 1fr; }
   .session-list-card { max-height: 40vh; }
-  .funnel-link { flex-basis: auto; }
+  .funnel-link { flex: 0 0 auto; }
   .request-grid { grid-template-columns: 1fr; }
   .layout { padding: 12px 12px 48px; }
   .topbar { padding: 9px 12px; }

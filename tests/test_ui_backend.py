@@ -871,6 +871,10 @@ async def test_moysklad_status_isolates_tenants(tmp_path: Path) -> None:
     assert tiles.json()["active_reservations"] == 1
     assert lumber.json()["active_reservations"] > tiles.json()["active_reservations"]
     assert tiles.json()["shared_account"] is True
+    # Синтетические демо-заказы не считаются «не отправленными на склад»:
+    # их платёжные id в МойСклад не уходят по замыслу, а склад настроен.
+    assert lumber.json()["orders"]["not_configured"] == 0
+    assert tiles.json()["orders"]["not_configured"] == 0
 
 
 async def test_tenant_endpoints_reject_unknown_tenant(tmp_path: Path) -> None:

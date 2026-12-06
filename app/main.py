@@ -1184,15 +1184,21 @@ def create_app(
         ms: MoySkladClient | None = request.app.state.ms
         reservations: SqliteReservationAdapter = request.app.state.reservations
         stats = {"synced": 0, "failed": 0, "not_configured": 0}
+        # Синтетические демо-заказы (demo-*) на склад не отправляются по
+        # замыслу — их платёжные id не должны уходить в реальный МойСклад.
+        # Считать их «не отправленными» значит врать о подключённом складе.
+        demo_filter = "NOT (ms_sync_status = 'not_configured' AND order_id LIKE 'demo-%')"
         if tenant_id is None:
             rows = conn.execute(
                 "SELECT ms_sync_status, COUNT(*) AS total FROM orders "
+                f"WHERE {demo_filter} "
                 "GROUP BY ms_sync_status"
             ).fetchall()
         else:
             rows = conn.execute(
                 "SELECT ms_sync_status, COUNT(*) AS total FROM orders "
-                "WHERE tenant_id = ? GROUP BY ms_sync_status",
+                f"WHERE {demo_filter} AND tenant_id = ? "
+                "GROUP BY ms_sync_status",
                 (tenant_id,),
             ).fetchall()
         for row in rows:
