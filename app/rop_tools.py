@@ -43,6 +43,8 @@ def _mcp_iso(value: datetime) -> str:
 
     MCP отклоняет микросекунды и смещение ``+00:00`` («unparsed text found
     at index 23»), поэтому на провод уходит ровно миллисекунды и ``Z``.
+    Время без зоны (в том числе одна дата) считается UTC: окно сверки
+    расширяется консервативно, ложных «платежей вне выборки» это не даёт.
     """
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
@@ -471,13 +473,17 @@ class RopToolRouter:
         if created_at_gte is not None:
             # Дату может прислать LLM в свободном ISO-виде: нормализуем, иначе
             # MCP отклонит окно так же, как отклонял микросекунды в сверке.
+            # Неразобранную строку в MCP не отправляем: отказ парсера сервера
+            # выглядел бы как «платёжный сервис недоступен», хотя виноват
+            # аргумент. Модель получает понятную ошибку и может исправить дату.
             try:
                 parsed = datetime.fromisoformat(created_at_gte.replace("Z", "+00:00"))
-            except ValueError:
-                parsed = None
-            filters["created_at_gte"] = (
-                _mcp_iso(parsed) if parsed is not None else created_at_gte
-            )
+            except ValueError as exc:
+                raise ValueError(
+                    "created_at_gte: ожидается дата ISO-8601 "
+                    "(например, 2026-12-05T04:24:38Z)"
+                ) from exc
+            filters["created_at_gte"] = _mcp_iso(parsed)
         listing = await self._mcp.get_payments(status=status, limit=limit, **filters)
         return {**listing, "source": "mcp"}
 

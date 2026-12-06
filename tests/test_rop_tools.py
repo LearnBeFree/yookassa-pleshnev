@@ -609,6 +609,50 @@ async def test_get_payments_normalizes_llm_iso_window(
     assert window == "2026-12-05T00:00:00.000Z"
 
 
+async def test_get_payments_normalizes_offset_and_date_only_window(
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService, settings: Settings
+) -> None:
+    """Смещение переводится в UTC, одна дата — полночь UTC, формат ммм+Z."""
+    fake = FakeMcp()
+    mcp = _make_mcp(settings, conn, fake)
+    router = _router(conn, catalog, carts, mcp=mcp)
+    try:
+        await router.dispatch(
+            "get_yookassa_payments",
+            {"created_at_gte": "2026-12-05T04:24:38.817666+03:00"},
+            SESSION,
+        )
+        await router.dispatch(
+            "get_yookassa_payments", {"created_at_gte": "2026-12-05"}, SESSION
+        )
+    finally:
+        await mcp.aclose()
+
+    windows = [call["created_at_gte"] for call in fake.calls]
+    assert windows == [
+        "2026-12-05T01:24:38.000Z",
+        "2026-12-05T00:00:00.000Z",
+    ]
+
+
+async def test_get_payments_rejects_unparseable_window(
+    conn: sqlite3.Connection, catalog: Catalog, carts: CartService, settings: Settings
+) -> None:
+    """Мусорная дата — понятная ошибка аргумента, а не сбой MCP и не вызов."""
+    fake = FakeMcp()
+    mcp = _make_mcp(settings, conn, fake)
+    router = _router(conn, catalog, carts, mcp=mcp)
+    try:
+        result = await router.dispatch(
+            "get_yookassa_payments", {"created_at_gte": "вчера"}, SESSION
+        )
+    finally:
+        await mcp.aclose()
+
+    assert "ISO-8601" in result["error"]
+    assert fake.calls == [], "MCP не должен получать неразобранную дату"
+
+
 async def test_local_refund_amount_from_audit(
     conn: sqlite3.Connection, catalog: Catalog, carts: CartService, settings: Settings
 ) -> None:
