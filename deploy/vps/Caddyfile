@@ -8,6 +8,13 @@
 # DNS ещё не разошёлся по резолверам.
 {$DEMO_DOMAIN:example.com} {
 	encode gzip
+	header {
+		# Виджет встраивается iframe'ом на чужой сайт, поэтому X-Frame-Options
+		# и CSP-ограничения кадров здесь намеренно не ставятся.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
 	reverse_proxy app:8000
 	tls {
 		# HTTP-01 работает даже там, где провайдер фильтрует :443 извне.
@@ -19,5 +26,9 @@
 
 :80 {
 	encode gzip
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
 	reverse_proxy app:8000
 }

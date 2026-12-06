@@ -12,9 +12,10 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never
 
 # Ставим только зависимости без самого проекта: слой кешируется отдельно
-# от кода. `uv.lock` в репозитории нет, поэтому резолв идёт из pyproject.
-COPY pyproject.toml ./
-RUN uv sync --no-dev --no-install-project
+# от кода. Версии фиксирует `uv.lock` (`--frozen`): сборка не зависит от
+# того, что вышло на PyPI после сдачи.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
 
 # --- Запуск ------------------------------------------------------------------
 FROM python:3.12-slim AS runtime
