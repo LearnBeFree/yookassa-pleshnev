@@ -55,6 +55,15 @@ TOOL_PROGRESS_LABELS = {
     "request_order_change": "Оформляю заявку на изменение…",
     "request_order_cancel": "Оформляю заявку на отмену…",
     "escalate_to_manager": "Передаю заявку менеджеру…",
+    "get_yookassa_payments": "Смотрю платежи в ЮKassa…",
+    "get_funnel_metrics": "Считаю воронку…",
+    "get_unpaid_orders": "Ищу неоплаченные заказы…",
+    "get_pending_hitl_requests": "Проверяю заявки на решение…",
+    "get_refund_history": "Смотрю историю возвратов…",
+    "get_morning_summary": "Собираю утреннюю сводку…",
+    "reconcile_night_finance": "Сверяю оплаты с ЮKassa…",
+    "get_moysklad_status": "Проверяю статус МойСклад…",
+    "get_order_receipts": "Запрашиваю чеки…",
 }
 
 

@@ -69,9 +69,9 @@
     '<circle cx="12.5" cy="9" r="1.15" fill="#1d2531"/>' +
     '<circle cx="16" cy="9" r="1.15" fill="#1d2531"/></svg>';
 
-  /* Тот же лаунчер в открытом состоянии превращается в «свернуть»: у окна
-   * нет отдельного крестика, и кнопка остаётся единственным понятным
-   * способом закрыть чат. */
+  /* Нижний лаунчер прячется, пока окно открыто: закрыть чат можно крестиком
+   * в шапке. Иконка «крестик» остаётся на случай, если кнопку всё же
+   * покажут в открытом состоянии. */
   var CLOSE_ICON =
     '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" ' +
     'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
@@ -116,11 +116,9 @@
       "height:100%;max-height:100%;border-radius:0;transform:translateY(0) " +
       "scale(.98);transform-origin:center}" +
       "#lumber-widget-frame.lw-open{transform:translateY(0) scale(1)}" +
-      /* Кнопку-лаунчер на мобиле не прячем: крестика в шапке больше нет,
-       * и это единственный способ закрыть полноэкранный виджет. */
+      /* Кнопку-лаунчер на мобиле прячем, пока окно открыто: закрыть
+       * полноэкранный виджет можно крестиком в шапке. */
       "#lumber-widget-btn{right:16px;bottom:16px}" +
-      "#lumber-widget-frame.lw-open~#lumber-widget-btn{z-index:" +
-      (Z + 1) +
       "}}";
     (document.head || document.documentElement).appendChild(style);
   }
@@ -153,6 +151,8 @@
     if (button) {
       button.setAttribute("aria-expanded", isOpen ? "true" : "false");
       button.setAttribute("aria-label", isOpen ? "Закрыть чат" : "Открыть чат");
+      /* Лаунчер виден только при закрытом окне; вернуть его при закрытии. */
+      button.style.display = isOpen ? "none" : "";
       button.innerHTML = isOpen ? CLOSE_ICON : ICON;
       if (badge) {
         button.appendChild(badge);

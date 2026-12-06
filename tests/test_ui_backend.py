@@ -810,6 +810,12 @@ async def test_rop_dashboard_isolates_tenants(tmp_path: Path) -> None:
         item["order_id"] for item in both.json()["pending_hitl"]
     } == {"demo-order-paid-0001", "demo-tiles-paid-0001"}
 
+    lumber_request = lumber_body["pending_hitl"][0]
+    assert lumber_request["client_name"] == "Иван Петров"
+    assert lumber_request["client_contact"] == "+7 900 000-00-01"
+    assert lumber_request["paid_rub"] > 0
+    assert lumber_request["order_total_rub"] > lumber_request["paid_rub"]
+
 
 async def test_rop_sessions_isolates_tenants(tmp_path: Path) -> None:
     app = _app(_settings(tmp_path))
@@ -826,6 +832,13 @@ async def test_rop_sessions_isolates_tenants(tmp_path: Path) -> None:
     assert len(tiles_rows) == 2
     assert all(row["tenant_id"] == "tiles" for row in tiles_rows)
     assert len(both.json()) == 6
+    # Заказы сессии: у сессий с заказом ненулевой счётчик и суммы.
+    counted = [row for row in lumber_rows if row["orders_count"] > 0]
+    assert len(counted) == 2
+    assert all(row["orders_total_rub"] > 0 for row in counted)
+    paid = [row for row in counted if row["orders_paid_rub"] > 0]
+    assert len(paid) == 1
+    assert paid[0]["orders_paid_rub"] > 0
 
 
 async def test_rop_escalations_isolates_tenants(tmp_path: Path) -> None:

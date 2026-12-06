@@ -114,7 +114,8 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 
 /* Переключатель магазинов в чёрной полосе — единый вид с /demo/. */
-.stand-bar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.stand-bar-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; }
+.stand-divider { width: 1px; height: 22px; background: #3a3a3a; margin: 0 4px; }
 .stand-tenant-switch { display: flex; gap: 6px; overflow-x: auto; max-width: 100%; }
 
 /* Управление стендом — в демо-полосе, вне рабочей шапки панели. */
@@ -493,19 +494,16 @@ input, select, textarea { font: inherit; color: inherit; }
 
 .funnel {
   display: flex;
-  align-items: stretch;
+  flex-direction: column;
   gap: 4px;
-  min-height: 108px;
+  min-height: 0;
 }
 
 .funnel-step {
-  flex: 1 1 0;
-  min-width: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 9px 10px;
+  gap: 4px;
+  padding: 7px 9px;
   background: #f8fafd;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -517,10 +515,19 @@ input, select, textarea { font: inherit; color: inherit; }
   color: var(--muted);
 }
 
+/* Строка «подпись слева — число справа» внутри вертикального шага. */
+.funnel-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .funnel-step-value {
-  font-size: 22px;
+  font-size: 16px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .funnel-step-note {
@@ -547,14 +554,14 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 
 .funnel-link {
-  flex: 0 0 42px;
+  height: 16px;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 6px;
   color: var(--muted);
-  font-size: 16px;
+  font-size: 12px;
 }
 
 .funnel-conv {
@@ -620,8 +627,20 @@ input, select, textarea { font: inherit; color: inherit; }
   vertical-align: 1px;
 }
 
-.panel { display: none; flex-direction: column; gap: 14px; }
-.panel.active { display: flex; }
+/* Панели операций живут в контейнере фиксированной высоты: переключение
+ * вкладок не должно «прыгать» по странице. */
+.ops-panels { height: clamp(500px, 60vh, 720px); min-height: 0; display: flex; flex-direction: column; }
+
+.panel { display: none; flex-direction: column; gap: 14px; min-height: 0; }
+.panel.active { display: flex; height: 100%; overflow-y: auto; }
+
+/* Вкладка «Диалоги»: скроллятся колонки внутри, а не панель целиком. */
+.panel[data-panel="dialogs"].active { overflow: hidden; }
+.panel[data-panel="dialogs"] .dialogs-layout { height: 100%; min-height: 0; align-items: stretch; }
+.session-list-card { height: 100%; min-height: 0; max-height: none; display: flex; flex-direction: column; }
+.session-list { overflow-y: auto; min-height: 0; }
+.session-detail-card { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.session-detail { overflow-y: auto; min-height: 0; }
 
 /* ---------- tables ---------- */
 
@@ -724,6 +743,22 @@ input, select, textarea { font: inherit; color: inherit; }
 .req-item-name { min-width: 0; overflow-wrap: anywhere; }
 .req-item-sum { flex: 0 0 auto; font-variant-numeric: tabular-nums; color: var(--text); }
 
+/* Изменённые строки состава подсвечены, неизменённые приглушены. */
+.req-item.changed .req-item-sum { color: var(--accent-dark); font-weight: 650; }
+.req-item.unchanged { opacity: 0.55; }
+.req-item-delta { font-size: 11px; color: var(--muted); }
+.req-items-hint { font-size: 11px; color: var(--muted); margin: 0 0 4px; }
+
+/* Возвраты по заказу — компактный блок внутри карточки заявки. */
+.req-refunds {
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.req-refunds-head { font-weight: 650; color: var(--text); margin-bottom: 2px; }
+.req-refund-line { font-size: 11.5px; }
+
 .request-actions {
   display: flex;
   flex-wrap: wrap;
@@ -814,7 +849,6 @@ input, select, textarea { font: inherit; color: inherit; }
   align-items: start;
 }
 
-.session-list-card { max-height: 72vh; overflow: auto; }
 .session-list { display: flex; flex-direction: column; gap: 6px; }
 
 .session-item {
@@ -911,19 +945,16 @@ input, select, textarea { font: inherit; color: inherit; }
 
 /* ---------- chat ---------- */
 
-.chat-card { display: flex; flex-direction: column; gap: 12px; }
-
-/* Чат живёт в верхнем блоке рядом с МойСклад: ограничиваем высоту, чтобы
- * он не растягивал всю страницу. */
-.ops-row .chat-log { min-height: 160px; max-height: 320px; }
+.chat-card { display: flex; flex-direction: column; gap: 10px; }
 
 .chat-log {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  min-height: 220px;
-  max-height: 52vh;
-  overflow: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
   padding: 6px 2px;
 }
 
@@ -1008,7 +1039,23 @@ input, select, textarea { font: inherit; color: inherit; }
   outline: none;
 }
 
-.chat-wait { font-size: 12.5px; color: var(--muted); font-style: italic; }
+/* Временный индикатор в ленте чата: три точки + строка статуса.
+ * Живёт внутри #chat-log, поэтому не сдвигает страницу. */
+.chat-progress { align-self: flex-start; display: flex; flex-direction: column; gap: 6px; }
+.typing-dots { display: inline-flex; gap: 4px; }
+.typing-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: rop-typing 1.1s ease-in-out infinite;
+}
+.typing-dot:nth-child(2) { animation-delay: 0.15s; }
+.typing-dot:nth-child(3) { animation-delay: 0.3s; }
+@keyframes rop-typing {
+  0%, 60%, 100% { opacity: 0.25; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-2px); }
+}
 
 /* ---------- logs ---------- */
 
@@ -1101,9 +1148,27 @@ input, select, textarea { font: inherit; color: inherit; }
 
 .ops-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  grid-template-columns: 230px minmax(0, 1fr) minmax(0, 1.25fr);
   gap: 14px;
+  align-items: stretch;
+  height: 410px;
   margin-top: 14px;
+}
+
+/* Фиксированная высота ряда: карточки делят её, внутренние блоки скроллятся. */
+.ops-row > .card {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ops-row #funnel,
+.ops-row #ms-body,
+.ops-row #chat-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .ms-body {
@@ -1183,17 +1248,27 @@ input, select, textarea { font: inherit; color: inherit; }
 
 @media (max-width: 1180px) {
   .kpi-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .ops-row { grid-template-columns: 1fr; }
+  .ops-row { grid-template-columns: 1fr; height: auto; }
+  .ops-row > .card { height: auto; overflow: visible; }
+  .ops-row #funnel,
+  .ops-row #ms-body,
+  .ops-row #chat-log { overflow: visible; }
+  .ops-row #chat-log { max-height: 320px; }
   .overview { grid-template-columns: 1fr; }
   .request-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ops-panels { height: auto; }
+  .panel.active { height: auto; overflow: visible; }
+  .panel[data-panel="dialogs"].active { overflow: visible; }
+  .session-list-card { height: auto; max-height: 40vh; }
+  .session-detail-card { height: auto; }
+  .session-detail { overflow: visible; }
 }
 
 @media (max-width: 860px) {
   .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dialogs-layout { grid-template-columns: 1fr; }
   .session-list-card { max-height: 40vh; }
-  .funnel { flex-wrap: wrap; }
-  .funnel-link { flex-basis: 100%; flex-direction: row; gap: 6px; height: 18px; }
+  .funnel-link { flex-basis: auto; }
   .request-grid { grid-template-columns: 1fr; }
   .layout { padding: 12px 12px 48px; }
   .topbar { padding: 9px 12px; }

@@ -307,6 +307,42 @@ def _client_change_request(item: ChangeRequest) -> dict[str, Any]:
     }
 
 
+def _enrich_hitl_requests(
+    conn: sqlite3.Connection, items: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Добавить заявкам клиента и оплату из `sessions`/`orders`.
+
+    Нет записи в `sessions` или `orders` — пустая строка / 0: панель честно
+    показывает отсутствие данных, а не падает. Существующие поля не меняются.
+    """
+    enriched: list[dict[str, Any]] = []
+    for item in items:
+        session_row = conn.execute(
+            "SELECT client_name, client_contact FROM sessions WHERE session_id = ?",
+            (item.get("session_id"),),
+        ).fetchone()
+        order_row = conn.execute(
+            "SELECT paid_rub, total_rub FROM orders WHERE order_id = ?",
+            (item.get("order_id"),),
+        ).fetchone()
+        enriched.append(
+            {
+                **item,
+                "client_name": (
+                    (session_row["client_name"] or "") if session_row else ""
+                ),
+                "client_contact": (
+                    (session_row["client_contact"] or "") if session_row else ""
+                ),
+                "paid_rub": float(order_row["paid_rub"]) if order_row else 0.0,
+                "order_total_rub": (
+                    float(order_row["total_rub"]) if order_row else 0.0
+                ),
+            }
+        )
+    return enriched
+
+
 def _select_chat_agent(payload: ChatRequest, request: Request) -> tuple[str, AgentLoop]:
     """Выбрать сессию и агента для клиентского сообщения.
 
@@ -359,6 +395,78 @@ def _capture_contact_from_message(
 def _sse_event(event: str, data: dict[str, Any]) -> str:
     """Кадр Server-Sent Events: имя события и JSON-payload одной строкой."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _stream_agent_response(
+    agent: AgentLoop, session_id: str, message: str
+) -> StreamingResponse:
+    """Собрать SSE-поток ответа агента с индикаторами инструментов.
+
+    Агент идёт отдельной задачей, а генератор читает очередь с коротким
+    таймаутом: клиент видит шаги по мере их выполнения, а обрыв клиента
+    отменяет задачу. События: `status` (какой инструмент выполняется),
+    `done` (тот же JSON, что отдаёт непоточный чат) и `error` (общий текст
+    без внутренностей).
+    """
+    queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+
+    def on_progress(tool_name: str, label: str) -> None:
+        """Положить событие индикатора в очередь (синхронно, из агента)."""
+        queue.put_nowait(("status", {"tool": tool_name, "message": label}))
+
+    async def run_agent() -> None:
+        """Прогнать агента и положить финальное событие `done`/`error`."""
+        try:
+            reply = await agent.chat(session_id, message, on_progress=on_progress)
+        except LlmNotAllowedError:
+            queue.put_nowait(("error", {"detail": LLM_CONFIG_ERROR_TEXT}))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — клиенту общий текст, детали в лог
+            logging.exception("SSE-чат: неожиданная ошибка агента")
+            queue.put_nowait(("error", {"detail": STREAM_ERROR_TEXT}))
+        else:
+            queue.put_nowait(
+                (
+                    "done",
+                    {
+                        "session_id": session_id,
+                        "content": reply.content,
+                        "steps": reply.steps,
+                        "degraded": reply.degraded,
+                        "tool_trace": reply.tool_trace,
+                    },
+                )
+            )
+
+    task = asyncio.create_task(run_agent())
+
+    async def events() -> AsyncIterator[str]:
+        """Читать очередь и отдавать кадры SSE до `done`/`error`."""
+        try:
+            while True:
+                try:
+                    event, data = await asyncio.wait_for(queue.get(), timeout=0.1)
+                except TimeoutError:
+                    if task.done() and queue.empty():
+                        return
+                    continue
+                yield _sse_event(event, data)
+                if event in ("done", "error"):
+                    return
+        finally:
+            if not task.done():
+                task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _serve_file(path: Path, media_type: str) -> FileResponse:
@@ -925,65 +1033,7 @@ def create_app(
                 detail="клиентский чат не может использовать сессию РОПа",
             )
         session_id, agent = _select_chat_agent(payload, request)
-        queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
-
-        def on_progress(tool_name: str, label: str) -> None:
-            """Положить событие индикатора в очередь (синхронно, из агента)."""
-            queue.put_nowait(("status", {"tool": tool_name, "message": label}))
-
-        async def run_agent() -> None:
-            """Прогнать агента и положить финальное событие `done`/`error`."""
-            try:
-                reply = await agent.chat(session_id, message, on_progress=on_progress)
-            except LlmNotAllowedError:
-                queue.put_nowait(("error", {"detail": LLM_CONFIG_ERROR_TEXT}))
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 — клиенту общий текст, детали в лог
-                logging.exception("SSE-чат: неожиданная ошибка агента")
-                queue.put_nowait(("error", {"detail": STREAM_ERROR_TEXT}))
-            else:
-                queue.put_nowait(
-                    (
-                        "done",
-                        {
-                            "session_id": session_id,
-                            "content": reply.content,
-                            "steps": reply.steps,
-                            "degraded": reply.degraded,
-                            "tool_trace": reply.tool_trace,
-                        },
-                    )
-                )
-
-        task = asyncio.create_task(run_agent())
-
-        async def events() -> AsyncIterator[str]:
-            """Читать очередь и отдавать кадры SSE до `done`/`error`."""
-            try:
-                while True:
-                    try:
-                        event, data = await asyncio.wait_for(queue.get(), timeout=0.1)
-                    except TimeoutError:
-                        if task.done() and queue.empty():
-                            return
-                        continue
-                    yield _sse_event(event, data)
-                    if event in ("done", "error"):
-                        return
-            finally:
-                if not task.done():
-                    task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-        return StreamingResponse(
-            events(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        return _stream_agent_response(agent, session_id, message)
 
     @app.post("/api/rop/chat", dependencies=[Depends(_require_admin)])
     async def rop_chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
@@ -1019,6 +1069,37 @@ def create_app(
             "tool_trace": reply.tool_trace,
         }
 
+    @app.post("/api/rop/chat/stream", dependencies=[Depends(_require_admin)])
+    async def rop_chat_stream(
+        payload: ChatRequest, request: Request
+    ) -> StreamingResponse:
+        """SSE-поток ответа РОПа: индикаторы инструментов и финальный `done`.
+
+        Валидация и выбор сессии/агента — те же, что у `/api/rop/chat`.
+        """
+        message = payload.message.strip()
+        if not message:
+            raise HTTPException(status_code=400, detail="message не может быть пустым")
+        if payload.session_id and not payload.session_id.startswith(
+            ROP_SESSION_PREFIX
+        ):
+            # Сессия РОПа изолирована префиксом rop-: клиентский id не подходит.
+            raise HTTPException(
+                status_code=400,
+                detail="сессия РОПа должна иметь префикс rop-",
+            )
+        session_id = payload.session_id or f"{ROP_SESSION_PREFIX}{uuid.uuid4().hex}"
+        if payload.tenant is not None:
+            tenant_id = _validate_optional_tenant(request, payload.tenant)
+            agents: dict[str, AgentLoop] = request.app.state.rop_agents
+            if tenant_id is not None and tenant_id in agents:
+                agent: AgentLoop = agents[tenant_id]
+            else:
+                agent = request.app.state.rop_agent
+        else:
+            agent = request.app.state.rop_agent
+        return _stream_agent_response(agent, session_id, message)
+
     @app.get("/api/rop/dashboard", dependencies=[Depends(_require_admin)])
     async def rop_dashboard(
         request: Request, tenant: str | None = Query(default=None)
@@ -1038,12 +1119,15 @@ def create_app(
             "funnel": analytics.funnel_metrics(conn, tenant_id=tenant_id),
             "unpaid": analytics.unpaid_orders(conn, tenant_id=tenant_id),
             "queue": analytics.queue_rows(conn, tenant_id=tenant_id),
-            "pending_hitl": [
-                item.model_dump(mode="json")
-                for item in _hitl(request).list_requests(
-                    "pending_approval", tenant_id=tenant_id
-                )
-            ],
+            "pending_hitl": _enrich_hitl_requests(
+                conn,
+                [
+                    item.model_dump(mode="json")
+                    for item in _hitl(request).list_requests(
+                        "pending_approval", tenant_id=tenant_id
+                    )
+                ],
+            ),
             "escalations": [item.to_dict() for item in open_escalations],
             "escalations_open": len(open_escalations),
             "call_stats": analytics.external_call_stats(conn),
@@ -1189,7 +1273,16 @@ def create_app(
             "(SELECT COALESCE(SUM(ci.amount), 0) FROM cart_items ci "
             " WHERE ci.session_id = s.session_id) AS cart_total, "
             "(SELECT COALESCE(SUM(o.total_rub), 0) FROM orders o "
-            " WHERE o.session_id = s.session_id AND o.status = 'paid') AS paid_total "
+            " WHERE o.session_id = s.session_id AND o.status = 'paid') AS paid_total, "
+            "(SELECT COUNT(*) FROM orders o "
+            " WHERE o.session_id = s.session_id AND o.status != 'cancelled') "
+            "AS orders_count, "
+            "(SELECT COALESCE(SUM(o.total_rub), 0) FROM orders o "
+            " WHERE o.session_id = s.session_id AND o.status != 'cancelled') "
+            "AS orders_total, "
+            "(SELECT COALESCE(SUM(o.paid_rub), 0) FROM orders o "
+            " WHERE o.session_id = s.session_id AND o.status != 'cancelled') "
+            "AS orders_paid "
             "FROM sessions s WHERE s.role = 'client'"
             f"{tenant_clause} "
             "ORDER BY s.created_at DESC, s.rowid DESC",
@@ -1206,6 +1299,9 @@ def create_app(
                 "messages": int(row["messages"]),
                 "cart_total_rub": round(float(row["cart_total"]), 2),
                 "paid_total_rub": round(float(row["paid_total"]), 2),
+                "orders_count": int(row["orders_count"]),
+                "orders_total_rub": round(float(row["orders_total"]), 2),
+                "orders_paid_rub": round(float(row["orders_paid"]), 2),
             }
             for row in rows
         ]
@@ -1567,10 +1663,14 @@ def create_app(
     ) -> list[dict[str, Any]]:
         """Заявки на изменение заказов, опционально по статусу и магазину."""
         tenant_id = _validate_optional_tenant(request, tenant)
-        return [
-            item.model_dump(mode="json")
-            for item in _hitl(request).list_requests(status, tenant_id=tenant_id)
-        ]
+        conn = _conn(request)
+        return _enrich_hitl_requests(
+            conn,
+            [
+                item.model_dump(mode="json")
+                for item in _hitl(request).list_requests(status, tenant_id=tenant_id)
+            ],
+        )
 
     @app.get("/api/hitl/requests/{request_id}", dependencies=[Depends(_require_admin)])
     async def get_hitl_request(request_id: str, request: Request) -> dict[str, Any]:

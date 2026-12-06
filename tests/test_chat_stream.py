@@ -24,6 +24,8 @@ CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 PRIMARY = "qwen/qwen3.6-35b-a3b"
 POLZA_KEY = "test-polza-key-secret"
 MCP_TOKEN = "test-mcp-token-secret"
+ADMIN_KEY = "test-admin-key"
+ADMIN_HEADERS = {"X-Admin-Key": ADMIN_KEY}
 
 
 def _tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -78,6 +80,7 @@ def _settings(tmp_path: Path) -> Settings:
         yookassa_mcp_token=MCP_TOKEN,
         yookassa_mcp_url="https://mcp.test",
         autonomy_enabled=False,
+        admin_api_key=ADMIN_KEY,
         db_path=tmp_path / "data" / "app.db",
         catalog_path=CONFIG_DIR / "catalog.json",
         kb_path=CONFIG_DIR / "kb.json",
@@ -202,3 +205,51 @@ async def test_stream_error_event_hides_internal_details(
         assert events[-1][0] == "error"
         assert "secret-internal" not in response.text
         assert events[-1][1]["detail"]
+
+# --- SSE-чат РОПа ---------------------------------------------------------
+
+
+async def test_rop_stream_emits_done(tmp_path: Path) -> None:
+    """`/api/rop/chat/stream` отдаёт `text/event-stream` и финальный `done`."""
+    app = _app(tmp_path, [_completion("Диалогов за сутки: 0")])
+    async for client in _client(app):
+        response = await client.post(
+            "/api/rop/chat/stream",
+            json={"message": "Сколько диалогов?"},
+            headers=ADMIN_HEADERS,
+        )
+
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        assert response.headers["cache-control"] == "no-cache"
+
+        events = _events(response.text)
+        kinds = [kind for kind, _ in events]
+        assert kinds[-1] == "done"
+        done = dict(events)["done"]
+        assert done["session_id"].startswith("rop-")
+        assert done["content"] == "Диалогов за сутки: 0"
+
+
+async def test_rop_stream_empty_message_is_400(tmp_path: Path) -> None:
+    app = _app(tmp_path, [_completion()])
+    async for client in _client(app):
+        response = await client.post(
+            "/api/rop/chat/stream",
+            json={"message": "   "},
+            headers=ADMIN_HEADERS,
+        )
+        assert response.status_code == 400
+
+
+async def test_rop_stream_rejects_client_session(tmp_path: Path) -> None:
+    """Клиентский session_id без префикса `rop-` — 400, LLM не вызывается."""
+    app = _app(tmp_path, [])
+    async for client in _client(app):
+        response = await client.post(
+            "/api/rop/chat/stream",
+            json={"message": "Привет", "session_id": "client-1"},
+            headers=ADMIN_HEADERS,
+        )
+        assert response.status_code == 400
+        assert "rop-" in response.json()["detail"]

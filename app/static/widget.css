@@ -107,6 +107,19 @@ body {
   background: rgba(255, 255, 255, 0.2);
 }
 
+/* Крестик закрытия в шапке. */
+.widget-close {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  font-size: 16px;
+  line-height: 1;
+}
+
 /* «Новый диалог» — второстепенное действие: не спорит с «Позвать менеджера». */
 #new-dialog {
   border-color: transparent;
@@ -283,6 +296,39 @@ body {
   color: var(--accent);
   text-decoration: underline;
   word-break: break-all;
+}
+
+/* Ссылка оплаты кнопкой; после оплаты — отметка вместо ссылки. */
+.msg a.chat-pay-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  font-size: 13px;
+  text-decoration: none;
+  word-break: normal;
+}
+
+.msg a.chat-pay-btn:hover {
+  background: var(--accent-dark);
+}
+
+.chat-pay-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #e7f5ec;
+  color: #12864a;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 /* лёгкий markdown: строки/списки и жирный */
@@ -771,6 +817,13 @@ body {
 .cart-total-row.is-due .cart-total-value {
   font-size: 17px;
   font-weight: 700;
+}
+
+/* Строка-ориентир: не входит в «Итого», без акцента на сумме. */
+.cart-total-row.is-note .cart-total-value {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
 }
 
 .pay-btn {

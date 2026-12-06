@@ -536,6 +536,7 @@ def _seed_paid_order(app: FastAPI) -> None:
             session_id=SESSION,
             status="paid",
             total_rub=12144.0,
+            paid_rub=12144.0,
             yookassa_payment_id=HITL_PAYMENT,
             payment_status="succeeded",
             items=[item.model_copy(deep=True) for item in state.items],
@@ -572,6 +573,36 @@ async def test_hitl_list_and_get_request(settings: Settings) -> None:
         assert single.status_code == 200
         assert single.json()["resolution_type"] == "refund"
         assert single.json()["delta_rub"] == pytest.approx(-7084.0)
+
+
+async def test_hitl_requests_include_client_and_payment(settings: Settings) -> None:
+    """Заявка несёт клиента из сессии и оплату из заказа."""
+    app = _make_app(settings)
+    async for client in _client(app):
+        _seed_paid_order(app)
+        conn = _conn(app)
+        conn.execute(
+            "INSERT INTO sessions (session_id, role, channel, client_name, "
+            "client_contact, created_at) VALUES (?, 'client', 'widget', ?, ?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET "
+            "client_name = excluded.client_name, "
+            "client_contact = excluded.client_contact",
+            (SESSION, "Пётр Иванов", "+7 900 000-00-03", utc_now_iso()),
+        )
+        conn.commit()
+        request_id = await _create_request(client)
+
+        listing = await client.get("/api/hitl/requests")
+
+    assert listing.status_code == 200
+    items = listing.json()
+    assert len(items) == 1
+    item = items[0]
+    assert item["request_id"] == request_id
+    assert item["client_name"] == "Пётр Иванов"
+    assert item["client_contact"] == "+7 900 000-00-03"
+    assert item["paid_rub"] == pytest.approx(12144.0)
+    assert item["order_total_rub"] == pytest.approx(12144.0)
 
 
 async def test_hitl_get_request_404(settings: Settings) -> None:
@@ -753,6 +784,9 @@ async def test_rop_sessions_lists_client_sessions(settings: Settings) -> None:
     assert [row["session_id"] for row in rows] == ["c-1"]
     assert rows[0]["channel"] == "widget"
     assert rows[0]["messages"] == 2
+    assert rows[0]["orders_count"] == 0
+    assert rows[0]["orders_total_rub"] == 0.0
+    assert rows[0]["orders_paid_rub"] == 0.0
 
 
 async def test_rop_session_detail(settings: Settings) -> None:

@@ -21,6 +21,7 @@
           <button type="button" class="icon-btn" id="new-dialog" title="Новый диалог">
             Новый диалог
           </button>
+          <button type="button" class="icon-btn widget-close" id="widget-close" aria-label="Закрыть чат" title="Закрыть">×</button>
         </div>
       </header>
 
@@ -99,9 +100,10 @@
                 <span class="cart-total-value" id="cart-total">0 ₽</span>
               </div>
               <div class="cart-total-row is-due">
-                <span class="cart-total-label">К оплате сейчас</span>
+                <span class="cart-total-label" id="cart-due-label">К оплате сейчас</span>
                 <span class="cart-total-value" id="cart-due">0 ₽</span>
               </div>
+              <div class="cart-total-row is-note is-hidden" id="cart-delivery"><span class="cart-total-label" id="cart-delivery-label">Доставка</span><span class="cart-total-value" id="cart-delivery-value">—</span></div>
             </div>
             <button type="button" class="pay-btn" id="checkout-btn" disabled>
               Оформить оплату

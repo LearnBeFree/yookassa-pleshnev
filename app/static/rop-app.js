@@ -30,12 +30,6 @@ const ROLE_LABELS = { user: "Клиент", assistant: "Агент", tool: "Ин
 
 const UNIT_LABELS = { pi: "шт", sq: "м²", cu: "м³" };
 
-const REFUND_STATUS_LABELS = {
-  succeeded: "исполнен",
-  pending: "в обработке",
-  canceled: "отменён",
-};
-
 const state = {
   loggedIn: false,
   dashboard: null,
@@ -55,6 +49,10 @@ const state = {
   msStatus: null,
   msError: null,
   requestsSignature: null,
+  requests: null,
+  /* История возвратов по заказу — внешний вызов REST; кэшируем, чтобы
+   * перерисовка списка заявок не дёргала ЮKassa каждый раз. */
+  refundsCache: new Map(),
   pendingRefresh: false,
   sessionDetailSignature: null,
   tenants: [],
@@ -66,8 +64,6 @@ const state = {
 const els = {};
 
 const moneyFmt = new Intl.NumberFormat("ru-RU", {
-  style: "currency",
-  currency: "RUB",
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
@@ -143,6 +139,16 @@ function shortId(value) {
   return text;
 }
 
+/* Номер заказа для РОПа: без служебных префиксов демо-данных.
+ * demo-order-paid-0001 → 0001, DEMO-53e0ab75 → 53e0ab75. */
+function shortOrder(value) {
+  let text = value === undefined || value === null ? "" : String(value);
+  if (!text) return "—";
+  text = text.replace(/^(?:demo-order-|demo-tiles-|demo-|DEMO-)/, "");
+  text = text.replace(/^(?:paid-|pending-)/, "");
+  return text || "—";
+}
+
 function dash(value) {
   if (value === undefined || value === null) return "—";
   const text = String(value);
@@ -159,7 +165,7 @@ function orderStatusLabel(order) {
   const status = String((order && order.status) || "");
   const remaining = Number(order && order.remaining_rub);
   if (status === "paid" && Number.isFinite(remaining) && remaining > 0) {
-    return "депозит";
+    return "депозит внесён";
   }
   return statusLabel(status);
 }
@@ -177,7 +183,14 @@ function cleanAgentText(text) {
     .replace(/\s*\([A-Z]{2,}-[A-Z0-9]+(?:-[A-Z0-9]+)*\)/g, "")
     .replace(/\b(?:DECK|PLANED|BEAM|SCREW|PAINT|ANTISEPTIC|BRUSHING|THERMO|TILE|GLUE|GROUT|LEVEL)-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/g, "")
     .replace(/[ \t]{2,}/g, " ")
-    .replace(/[ \t]+([.,;:!?])/g, "$1");
+    .replace(/[ \t]+([.,;:!?])/g, "$1")
+    /* Битые знаки после вырезания артикулов: пробел перед пунктуацией,
+     * двойная пунктуация, запятая перед точкой, двойные пробелы. */
+    .replace(/\s+([,;:.!?])/g, "$1")
+    .replace(/([,;:])\s*([,;:])/g, "$1")
+    .replace(/[,;:]\s*\./g, ".")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 function fmtDateTime(value) {
@@ -523,13 +536,13 @@ function renderKpis(dashboard) {
           : "—",
       sub:
         state.msStatus && state.msStatus.active_reservations !== undefined
-          ? "позиций на складе"
+          ? "в резерве"
           : "нет данных",
     },
     {
       label: "Ошибки внешних вызовов",
       value: num(errors),
-      sub: errors > 0 ? "есть свежие ошибки" : "нет",
+      sub: errors > 0 ? "за 24 ч" : "нет",
       tone: errors > 0 ? "warn" : "ok",
     },
   ];
@@ -564,9 +577,10 @@ function renderFunnel(funnel) {
   const nodes = [];
   steps.forEach((step, index) => {
     if (index > 0) {
+      /* Разделитель между строками: стрелка вниз + конверсия шага. */
       nodes.push(
         el("div", { className: "funnel-link" }, [
-          el("span", { text: "→" }),
+          el("span", { text: "↓" }),
           el("span", { className: "funnel-conv", text: pct(step.conv) }),
         ])
       );
@@ -574,8 +588,10 @@ function renderFunnel(funnel) {
     const width = Math.max(step.value > 0 ? 6 : 0, Math.round((step.value / base) * 100));
     nodes.push(
       el("div", { className: "funnel-step" }, [
-        el("div", { className: "funnel-step-label", text: step.label }),
-        el("div", { className: "funnel-step-value", text: num(step.value) }),
+        el("div", { className: "funnel-row" }, [
+          el("span", { className: "funnel-step-label", text: step.label }),
+          el("span", { className: "funnel-step-value", text: num(step.value) }),
+        ]),
         step.note
           ? el("div", { className: "funnel-step-note", text: step.note })
           : null,
@@ -630,26 +646,55 @@ function buildMoyskladView(data) {
 
   const orders = source.orders || {};
   /* Компактный статус синхронизации: активные резервы уже есть в KPI,
-   * «Не настроено» читается как непонятный код — говорим «Без синхронизации». */
+   * «Не настроено» читается как непонятный код — говорим «Не отправлено
+   * на склад»: это нормальное состояние, а не ошибка. */
   nodes.push(
     el("div", { className: "quick-totals" }, [
       metricNode("Синхронизировано", num(orders.synced || 0)),
       metricNode("С ошибкой", num(orders.failed || 0)),
-      metricNode("Без синхронизации", num(orders.not_configured || 0)),
+      metricNode("Не отправлено на склад", num(orders.not_configured || 0)),
     ])
   );
+
+  /* Поясняем статус: отсутствие склада — норма, а «с ошибкой» — поломка. */
+  if (Number(orders.not_configured) > 0) {
+    nodes.push(
+      el("p", {
+        className: "muted small",
+        text: "Склад не подключён: заказы остаются локальными — это нормально, ошибки нет.",
+      })
+    );
+  }
+  if (Number(orders.failed) > 0) {
+    nodes.push(
+      el("p", {
+        className: "small",
+        attrs: { style: "color:var(--amber)" },
+        text: "Есть заказы с ошибкой отправки на склад.",
+      })
+    );
+  }
 
   const recent = Array.isArray(source.recent_orders) ? source.recent_orders.slice(0, 3) : [];
   if (recent.length) {
     const table = el("table", { className: "table" });
+    /* Номер заказа ведёт прямо в МойСклад: РОП сразу открывает документ. */
+    const orderCell = (row) => {
+      const title = dash(row.name || row.id);
+      if (!row.id) return el("span", { className: "mono", text: title });
+      const url = `https://online.moysklad.ru/app/#customerorder/edit?id=${encodeURIComponent(
+        row.id
+      )}`;
+      return el("a", {
+        className: "mono",
+        text: title,
+        attrs: { href: url, target: "_blank", rel: "noopener noreferrer" },
+      });
+    };
     buildTable(
       table,
       ["Заказ МойСклад", "Сумма", "Дата"],
-      recent.map((row) => [
-        el("span", { className: "mono", text: dash(row.name || row.id) }),
-        money(row.sum),
-        fmtDateTime(row.moment),
-      ])
+      recent.map((row) => [orderCell(row), money(row.sum), fmtDateTime(row.moment)])
     );
     nodes.push(el("div", { className: "table-wrap" }, [table]));
   } else if (source.configured) {
@@ -891,8 +936,7 @@ function renderTenantSwitch() {
 
 function renderBrandSub() {
   if (!els.brandSub) return;
-  const name = state.activeTenantId ? tenantLabel(state.activeTenantId) : "";
-  els.brandSub.textContent = name ? `${name} · руководитель · ops` : "руководитель · ops";
+  els.brandSub.textContent = state.activeTenantId ? tenantLabel(state.activeTenantId) : "";
 }
 
 /* Сброс состояния панели при переключении магазина: данные и диалоги
@@ -905,6 +949,8 @@ function resetTenantView() {
   state.msStatus = null;
   state.msError = null;
   state.requestsSignature = null;
+  state.requests = null;
+  state.refundsCache = new Map();
   state.pendingRefresh = false;
   if (els.chatLog) els.chatLog.replaceChildren();
   if (els.sessionDetail) {
@@ -1083,19 +1129,31 @@ function contactNode(name, contact) {
 }
 
 function paymentModeNode(mode) {
-  if (mode === "deposit") return el("span", { className: "tag", text: "депозит" });
-  if (mode === "full") return el("span", { className: "tag", text: "полностью" });
+  /* Режим — это условия оплаты, статус — её состояние. Разные тексты,
+   * чтобы подряд не висели два одинаковых бейджа «депозит». */
+  if (mode === "deposit") return el("span", { className: "tag", text: "депозит от суммы" });
+  if (mode === "full") return el("span", { className: "tag", text: "полная оплата" });
   return el("span", { className: "muted", text: "—" });
 }
 
+/* Номер заказа в МойСклад: короткий, со ссылкой на документ, если есть id. */
 function msSyncNode(order) {
   const status = (order && order.ms_sync_status) || "not_configured";
   if (status === "synced") {
-    const name = order.ms_order_name || shortId(order.order_id);
-    return el("span", {
-      className: "status-pill status-paid",
-      text: `#${String(name).replace(/^#/, "")}`,
-    });
+    const label = shortOrder(order.ms_order_name || order.order_id);
+    const text = String(label).replace(/^#/, "");
+    const msId = order && order.ms_order_id;
+    if (msId) {
+      const url = `https://online.moysklad.ru/app/#customerorder/edit?id=${encodeURIComponent(
+        msId
+      )}`;
+      return el("a", {
+        className: "status-pill status-paid",
+        text,
+        attrs: { href: url, target: "_blank", rel: "noopener noreferrer" },
+      });
+    }
+    return el("span", { className: "status-pill status-paid", text });
   }
   if (status === "failed") {
     return el("span", {
@@ -1104,6 +1162,23 @@ function msSyncNode(order) {
     });
   }
   return el("span", { className: "status-pill", text: "не настроен" });
+}
+
+function orderPaymentNode(order) {
+  const status = (order && order.status) || "";
+  const remaining = Number(order && order.remaining_rub);
+  const hasLink = isHttpUrl(order && order.confirmation_url);
+  if (status === "paid" && Number.isFinite(remaining) && remaining > 0) {
+    /* Ссылка депозитного платежа уже отработана — повторно по ней не
+     * заплатить; остаток согласует менеджер. */
+    return el("span", { className: "muted", text: "остаток — через менеджера" });
+  }
+  if (status === "pending_payment") {
+    return hasLink
+      ? linkNode("страница оплаты", order.confirmation_url)
+      : el("span", { className: "muted", text: "страница оплаты" });
+  }
+  return el("span", { className: "muted", text: "—" });
 }
 
 function reservationNode(value) {
@@ -1139,10 +1214,10 @@ function renderUnpaid(dashboard) {
       : el("span", { className: "muted", text: "ещё нет" });
     let payLink = el("span", { className: "muted", text: "—" });
     if (isHttpUrl(item.confirmation_url)) {
-      payLink = linkNode("открыть оплату", item.confirmation_url);
+      payLink = linkNode("страница оплаты", item.confirmation_url);
     }
     return [
-      el("span", { className: "mono", text: shortId(item.order_id) }),
+      el("span", { className: "mono", text: shortOrder(item.order_id) }),
       money(item.total_rub),
       contactNode(item.client_name, item.client_contact),
       fmtAge(item.created_at),
@@ -1164,10 +1239,10 @@ function renderUnpaid(dashboard) {
     el("span", { className: "log-error", text: dash(item.last_error) }),
   ]);
 
-  /* Пустую таблицу сбоев не держим на экране: короткая строка состояния
-   * спокойнее и не путается с неоплаченными заказами. */
-  if (els.queueEmpty) els.queueEmpty.hidden = queue.length > 0;
-  if (els.queueWrap) els.queueWrap.hidden = queue.length === 0;
+  /* Пустую карточку сбоев не держим на экране: вместо неё короткая строка
+   * внутри неоплаченных — спокойнее и не путается с заказами. */
+  if (els.queueCard) els.queueCard.hidden = queue.length === 0;
+  if (els.queueInline) els.queueInline.hidden = queue.length > 0;
   if (queue.length) {
     buildTable(els.queueTable, ["ID", "Заказ", "Сумма", "Ошибка"], queueRows);
   }
@@ -1207,7 +1282,7 @@ function renderRequestCard(request, sessionsMap) {
   card.appendChild(
     el("div", { className: "request-head" }, [
       el("div", { className: "request-title" }, [
-        el("span", { className: "mono", text: `Заказ ${shortId(request.order_id)}` }),
+        el("span", { className: "mono", text: `Заказ ${shortOrder(request.order_id)}` }),
       ]),
       el("div", { className: "muted small", text: fmtDateTime(request.created_at) }),
     ])
@@ -1223,6 +1298,9 @@ function renderRequestCard(request, sessionsMap) {
 
   const paidValue = el("span", { className: "muted", text: "…" });
   const paidItem = requestGridItem("Оплачено", paidValue);
+  /* Деньги по заявке считаем отдельно от «изменения суммы заказа»: это
+   * реальные деньги клиента — к возврату, к доплате или ничего. */
+  const moneyLine = el("div", { className: "muted small" });
 
   card.appendChild(
     el("div", { className: "request-grid" }, [
@@ -1235,32 +1313,57 @@ function renderRequestCard(request, sessionsMap) {
           text: RESOLUTION_LABELS[request.resolution_type] || dash(request.resolution_type),
         })
       ),
+      requestGridItem("Изменение заказа", el("span", { text: deltaText })),
       requestGridItem(
-        "Было → Стало",
+        "Итого по заказу",
         el("span", { text: `${money(oldTotal)} → ${money(newTotal)}` })
       ),
-      requestGridItem("Разница", el("span", { text: deltaText })),
       paidItem,
     ])
   );
+  card.appendChild(moneyLine);
+
+  /* Оплачено берём из самой заявки; к заказу ходим только если поля нет. */
+  const applyPaid = (paidRaw) => {
+    const paid = Number(paidRaw);
+    const known = Number.isFinite(paid);
+    paidValue.textContent = known && paid > 0 ? money(paid) : known ? "не оплачен" : "—";
+    paidValue.className = "";
+    if (!known) {
+      moneyLine.textContent = "";
+      return;
+    }
+    const newAmount = Number(newTotal);
+    if (!Number.isFinite(newAmount)) {
+      moneyLine.textContent = "";
+      return;
+    }
+    const paidAmount = paid > 0 ? paid : 0;
+    const refund = Math.max(0, paidAmount - newAmount);
+    const topUp = Math.max(0, newAmount - paidAmount);
+    if (refund > 0) moneyLine.textContent = `Деньги по заявке: к возврату ${money(refund)}`;
+    else if (topUp > 0) moneyLine.textContent = `Деньги по заявке: к доплате ${money(topUp)}`;
+    else moneyLine.textContent = "Деньги по заявке: доплата не нужна";
+  };
 
   const composition = requestCompositionNode(request);
   if (composition) {
     card.appendChild(composition);
   }
 
-  /* Фактически оплаченную по заказу сумму берём из заказа: карточка
-   * возврата должна опираться на деньги, а не на сумму заявки. */
-  api(`/api/orders/${encodeURIComponent(request.order_id)}`)
-    .then((order) => {
-      const paid = Number(order && order.paid_rub);
-      paidValue.textContent = Number.isFinite(paid) && paid > 0 ? money(paid) : "не оплачен";
-      paidValue.className = "";
-    })
-    .catch(() => {
-      paidValue.textContent = "—";
-      paidValue.className = "";
-    });
+  if (request.paid_rub !== undefined && request.paid_rub !== null) {
+    applyPaid(request.paid_rub);
+  } else {
+    api(`/api/orders/${encodeURIComponent(request.order_id)}`)
+      .then((order) => applyPaid(order && order.paid_rub))
+      .catch(() => applyPaid(undefined));
+  }
+
+  /* Возвраты по заказу — лениво и молча: для карточки-решения это полезный
+   * контекст, но при недоступности сервиса ничего не показываем. */
+  if (status === "pending_approval" || status === "failed") {
+    loadRequestRefunds(request.order_id, card);
+  }
 
   if (request.last_error) {
     card.appendChild(el("div", { className: "log-error", text: `Ошибка: ${request.last_error}` }));
@@ -1311,39 +1414,134 @@ function renderRequestCard(request, sessionsMap) {
   return card;
 }
 
-/* Состав правки: что было в заказе и что останется после решения. */
+/* Состав правки: что было в заказе и что останется после решения.
+ * Позиции сопоставляются по sku+длина; изменённые/добавленные подсвечены. */
 function requestCompositionNode(request) {
   const oldItems = Array.isArray(request.old_items) ? request.old_items : [];
   const newItems = Array.isArray(request.proposed_items) ? request.proposed_items : [];
   if (!oldItems.length && !newItems.length) {
     return null;
   }
-  const column = (title, items, emptyText) => {
+  /* Ключ позиции — артикул, длина и родительский артикул: у доски и её
+   * покраски артикулы разные, а одинаковые позиции могут повторяться
+   * (разные строки одной длины), поэтому сравниваем ещё и порядковый номер. */
+  const keyOf = (item) => {
+    const line = item.line || {};
+    return `${item.sku || line.sku || ""}|${item.length_mm ?? ""}|${
+      item.parent_sku || ""
+    }`;
+  };
+  const groupOf = (items) => {
+    const groups = new Map();
+    items.forEach((item) => {
+      const key = keyOf(item);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    });
+    return groups;
+  };
+  const keyedOld = groupOf(oldItems);
+  const keyedNew = groupOf(newItems);
+
+  /* Строка изменилась, если у неё поменялось количество или сумма. */
+  const sameLine = (a, b) => {
+    const lineA = a.line || {};
+    const lineB = b.line || {};
+    const qtyA = Math.round(Number(lineA.quantity || 0) * 100) / 100;
+    const qtyB = Math.round(Number(lineB.quantity || 0) * 100) / 100;
+    const sumA = Math.round(Number(lineA.amount || 0) * 100) / 100;
+    const sumB = Math.round(Number(lineB.amount || 0) * 100) / 100;
+    return qtyA === qtyB && sumA === sumB;
+  };
+
+  const lineNode = (item, changed) => {
+    const line = item.line || {};
+    const name = String(line.description || item.sku || "Позиция");
+    const qty = Number(line.quantity);
+    const qtyText = Number.isFinite(qty) && qty > 0 ? `${num(qty)} ${unitLabel(line.unit)}` : "";
+    const sumText = qtyText ? `${qtyText} · ${money(line.amount)}` : money(line.amount);
+    return el("div", { className: `req-item ${changed ? "changed" : "unchanged"}` }, [
+      el("span", { className: "req-item-name", text: name }),
+      el("span", { className: "req-item-sum", text: sumText }),
+    ]);
+  };
+
+  const buildColumn = (title, emptyText, side) => {
     const box = el("div", { className: "req-items-col" });
     box.appendChild(el("div", { className: "req-label", text: title }));
+    box.appendChild(el("div", { className: "req-items-hint", text: "Количество · сумма" }));
+    const other = side === "old" ? keyedNew : keyedOld;
+    const items = side === "old" ? oldItems : newItems;
     if (!items.length) {
       box.appendChild(el("div", { className: "req-item muted", text: emptyText }));
       return box;
     }
+    /* Позиции выводим в исходном порядке, а «пару» ищем по ключу и номеру
+     * вхождения: так одинаковые строки не схлопываются в одну. */
+    const seen = new Map();
     items.forEach((item) => {
-      const line = item.line || {};
-      box.appendChild(
-        el("div", { className: "req-item" }, [
-          el("span", { className: "req-item-name", text: String(line.description || item.sku || "Позиция") }),
-          el("span", { className: "req-item-sum", text: money(line.amount) }),
-        ])
-      );
+      const key = keyOf(item);
+      const index = seen.get(key) || 0;
+      seen.set(key, index + 1);
+      const twin = (other.get(key) || [])[index];
+      const changed = !twin || !sameLine(item, twin);
+      box.appendChild(lineNode(item, changed));
     });
     return box;
   };
+
   return el("div", { className: "req-items" }, [
-    column("Было", oldItems, "пусто"),
-    column("Стало", newItems, request.kind === "cancel" ? "отмена заказа" : "пусто"),
+    buildColumn("Было", "пусто", "old"),
+    buildColumn("Стало", request.kind === "cancel" ? "отмена заказа" : "пусто", "new"),
   ]);
+}
+
+/* Показ возвратов прямо в карточке заявки: тихо, только при наличии данных. */
+function renderRequestRefunds(card, items) {
+  if (!items.length) return;
+  const block = el("div", { className: "req-refunds" }, [
+    el("div", { className: "req-refunds-head", text: "Возвраты по заказу" }),
+  ]);
+  items.forEach((item) => {
+    const amount = item && item.amount ? item.amount : {};
+    const value = amount && amount.value !== undefined ? amount.value : item && item.value;
+    const status = item && item.status ? String(item.status) : "";
+    const statusLabel = { succeeded: "исполнен", pending: "в обработке", canceled: "отменён" };
+    const parts = [
+      fmtDateTime(item && item.created_at),
+      value === undefined || value === null ? "—" : money(value),
+      statusLabel[status] || status || "—",
+    ];
+    block.appendChild(
+      el("div", { className: "req-refund-line", text: parts.join(" · ") })
+    );
+  });
+  card.appendChild(block);
+}
+
+function loadRequestRefunds(orderId, card) {
+  /* Уже знаем ответ — рисуем без запроса. null = запрос в полёте. */
+  if (state.refundsCache.has(orderId)) {
+    const items = state.refundsCache.get(orderId);
+    if (Array.isArray(items)) renderRequestRefunds(card, items);
+    return;
+  }
+  state.refundsCache.set(orderId, null);
+  api(`/api/orders/${encodeURIComponent(orderId)}/refunds`)
+    .then((data) => {
+      const items = data && Array.isArray(data.items) ? data.items : [];
+      state.refundsCache.set(orderId, items);
+      if (items.length) renderRequestRefunds(card, items);
+    })
+    .catch(() => {
+      /* 503/404/409 и прочее — возвратов просто не показываем. */
+      state.refundsCache.set(orderId, []);
+    });
 }
 
 function renderRequests(requests) {
   const list = Array.isArray(requests) ? requests : [];
+  state.requests = list;
   const signature = JSON.stringify({ requests: list, sessions: state.sessions });
   if (signature === state.requestsSignature) return;
   state.requestsSignature = signature;
@@ -1453,7 +1651,7 @@ function renderAudit(entries) {
         el("div", { className: "audit-action", text: `${dash(entry.action)} · ${dash(entry.actor)}` }),
         el("div", {
           className: "small muted",
-          text: `заказ ${shortId(entry.order_id)} · заявка ${shortId(entry.request_id)}`,
+          text: `заказ ${shortOrder(entry.order_id)} · заявка ${shortId(entry.request_id)}`,
         }),
         hasDetails ? auditDetailsNode(entry.details) : null,
       ]),
@@ -1468,100 +1666,6 @@ async function loadAudit(silent) {
     renderAudit(entries);
   } catch (error) {
     handleLoadError(error, silent, "Не удалось загрузить аудит-лог");
-  }
-}
-
-/* ---------- refunds ---------- */
-
-function renderRefundMessage(text) {
-  els.refundResult.replaceChildren(el("p", { className: "muted", text: text }));
-}
-
-function renderRefunds(data, orderId) {
-  const items = data && Array.isArray(data.items) ? data.items : [];
-  const paymentId = data && data.payment_id ? String(data.payment_id) : "—";
-  const head = el("div", { className: "request-head" }, [
-    el("div", { className: "request-title" }, [
-      el("span", { className: "mono", text: `Заказ ${orderId}` }),
-      el("span", { className: "muted small", text: `платёж ${paymentId}` }),
-    ]),
-  ]);
-  const nodes = [head];
-  if (!items.length) {
-    nodes.push(el("p", { className: "muted", text: "Возвратов по этому платежу нет." }));
-  } else {
-    items.forEach((item) => {
-      const amount = item && item.amount ? item.amount : {};
-      const value = amount && amount.value !== undefined ? amount.value : item && item.value;
-      const currency = amount && amount.currency ? amount.currency : "";
-      const status = item && item.status ? String(item.status) : "";
-      const statusClass = status === "succeeded" ? "executed" : status === "canceled" ? "failed" : "pending_payment";
-      const sumText = value === undefined || value === null ? "—" : money(value);
-      nodes.push(
-        el("div", { className: "audit-row" }, [
-          el("div", { className: "audit-time", text: fmtDateTime(item && item.created_at) }),
-          el("div", { className: "audit-main" }, [
-            el("div", { className: "audit-action" }, [
-              el("span", { className: "mono", text: dash(item && item.id) }),
-              el("span", {
-                className: `status-pill status-${statusClass}`,
-                text: dash(REFUND_STATUS_LABELS[status] || status),
-              }),
-            ]),
-            el("div", { className: "small muted" }, [
-              el("span", { text: `сумма: ${sumText}` }),
-              currency && currency !== "RUB"
-                ? el("span", { className: "mono", text: ` · ${currency}` })
-                : null,
-            ]),
-            item && item.description
-              ? el("div", { className: "audit-details", text: item.description })
-              : null,
-          ]),
-        ])
-      );
-    });
-  }
-  if (data && data.next_cursor) {
-    nodes.push(el("p", { className: "muted small", text: `следующая страница: ${data.next_cursor}` }));
-  }
-  els.refundResult.replaceChildren(...nodes);
-}
-
-async function loadRefunds() {
-  const orderId = els.refundOrderId.value.trim();
-  if (!orderId) {
-    toast("Укажите ID заказа", "error");
-    return;
-  }
-  els.refundBtn.disabled = true;
-  try {
-    const data = await api(`/api/orders/${encodeURIComponent(orderId)}/refunds`);
-    renderRefunds(data, orderId);
-  } catch (error) {
-    if (error.status === 401) return;
-    if (error.status === 503) {
-      // Недоступность возвратов (нет REST-конфига) — тост с detail; нет ключа
-      // на сервере — баннер уже показан в `api`.
-      if (!error.adminKeyMissing) {
-        const detail = error.detail || "Возвраты не настроены или недоступны";
-        toast("Возвраты недоступны", "error", detail);
-        renderRefundMessage(detail);
-      }
-      return;
-    }
-    if (error.status === 404) {
-      renderRefundMessage("Заказ не найден");
-      return;
-    }
-    if (error.status === 409) {
-      renderRefundMessage("у заказа нет платежа");
-      return;
-    }
-    toast("Не удалось получить возвраты", "error", error.detail || error.message);
-    renderRefundMessage(error.detail || error.message);
-  } finally {
-    els.refundBtn.disabled = false;
   }
 }
 
@@ -1590,15 +1694,18 @@ function renderSessionList() {
     );
     button.appendChild(
       el("div", { className: "session-item-meta" }, [
-        el("span", { text: dashboardChannel(session.channel) }),
+        session.channel && session.channel !== "widget"
+          ? el("span", { text: dashboardChannel(session.channel) })
+          : null,
         el("span", { text: `сообщений: ${num(session.messages)}` }),
       ])
     );
-    button.appendChild(
-      el("div", { className: "session-item-money" }, [
-        `корзина ${money(session.cart_total_rub)} · заказы на ${money(session.paid_total_rub)}`,
-      ])
-    );
+    const ordersCount = Number(session.orders_count);
+    const moneyText =
+      Number.isFinite(ordersCount) && ordersCount > 0
+        ? `заказ ${money(session.orders_total_rub)} · оплачено ${money(session.orders_paid_rub)}`
+        : `корзина ${money(session.cart_total_rub)}`;
+    button.appendChild(el("div", { className: "session-item-money" }, [moneyText]));
     if (session.client_contact) {
       button.appendChild(
         el("div", { className: "session-item-meta" }, [
@@ -1620,6 +1727,13 @@ async function loadSessions(silent) {
     const sessions = await api(withTenant("/api/rop/sessions"));
     state.sessions = Array.isArray(sessions) ? sessions : [];
     renderSessionList();
+    /* Имя клиента в заявках зависит от сессий: после их обновления
+     * перерисовываем заявки, иначе «—» залипает при гонке загрузки.
+     * Во время ввода в карточке не трогаем DOM под руками. */
+    if (!isEditingOnActiveTab()) {
+      state.requestsSignature = null;
+      if (state.requests) renderRequests(state.requests);
+    }
   } catch (error) {
     handleLoadError(error, silent, "Не удалось загрузить сессии");
   }
@@ -1759,9 +1873,7 @@ function renderSessionDetail(detail) {
         money(order.remaining_rub),
         msSyncNode(order),
         reservationNode(order.reservation_expires_at),
-        isHttpUrl(order.confirmation_url)
-          ? linkNode("открыть оплату", order.confirmation_url)
-          : el("span", { className: "muted", text: "—" }),
+        orderPaymentNode(order),
       ])
     );
     nodes.push(el("div", { className: "table-wrap" }, [ordersTable]));
@@ -1845,7 +1957,143 @@ function setChatBusy(busy) {
   state.chatBusy = busy;
   els.chatSend.disabled = busy;
   els.chatInput.disabled = busy;
-  els.chatWait.classList.toggle("hidden", !busy);
+}
+
+/* Временный индикатор прямо в ленте чата: три точки + строка статуса.
+ * Создаётся один раз, дальше только меняет текст и скроллит ленту. */
+let chatProgressNode = null;
+
+function chatProgress(text) {
+  if (!els.chatLog) return;
+  if (!chatProgressNode || !chatProgressNode.isConnected) {
+    const dots = el("span", { className: "typing-dots" }, [
+      el("span", { className: "typing-dot" }),
+      el("span", { className: "typing-dot" }),
+      el("span", { className: "typing-dot" }),
+    ]);
+    const status = el("span", { className: "chat-progress-text", text: text || "" });
+    chatProgressNode = el("div", { className: "chat-bubble assistant chat-progress" }, [
+      dots,
+      status,
+    ]);
+    els.chatLog.appendChild(chatProgressNode);
+  } else {
+    const status = chatProgressNode.querySelector(".chat-progress-text");
+    if (status) status.textContent = text || "";
+  }
+  els.chatLog.scrollTop = els.chatLog.scrollHeight;
+}
+
+function clearChatProgress() {
+  if (chatProgressNode) {
+    chatProgressNode.remove();
+    chatProgressNode = null;
+  }
+}
+
+/* Потоковый запрос к РОПу: читает SSE-кадры и возвращает итоговый ответ.
+ * null — эндпоинт недоступен или ответ не потоковый: вызывающий сделает
+ * обычный POST /api/rop/chat. */
+async function streamRopChat(message, onStatus, externalSignal) {
+  const headers = { "Content-Type": "application/json" };
+  const key = sessionStorage.getItem(KEY_STORE);
+  if (key) headers["X-Admin-Key"] = key;
+  const body = { message: message };
+  if (state.ropSessionId) body.session_id = state.ropSessionId;
+  if (state.activeTenantId) body.tenant = state.activeTenantId;
+
+  /* Внешний AbortController (из sendChat) — чтобы поток и fallback делили
+   * один таймаут и не растягивали ожидание на два окна по 100 секунд. */
+  const controller = externalSignal ? null : new AbortController();
+  const signal = externalSignal || controller.signal;
+  const timer = controller ? setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS) : null;
+
+  let response;
+  try {
+    response = await fetch("/api/rop/chat/stream", {
+      method: "POST",
+      headers: headers,
+      body: JSON.stringify(body),
+      signal: signal,
+    });
+  } catch (error) {
+    if (timer) clearTimeout(timer);
+    if (error && error.name === "AbortError") throw error;
+    return null;
+  }
+
+  const contentType = response.headers.get("content-type") || "";
+  if (response.status !== 200 || !contentType.includes("text/event-stream")) {
+    if (timer) clearTimeout(timer);
+    if (response.body) response.body.cancel().catch(() => {});
+    return null;
+  }
+  if (!response.body) {
+    if (timer) clearTimeout(timer);
+    return null;
+  }
+
+  let reader = null;
+  try {
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let done = null;
+    while (true) {
+      const { value, done: finished } = await reader.read();
+      if (finished) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary !== -1) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        let eventName = "message";
+        let dataText = "";
+        frame.split("\n").forEach((line) => {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataText += line.slice(5).trim();
+        });
+        if (dataText) {
+          let payload = null;
+          try {
+            payload = JSON.parse(dataText);
+          } catch (error) {
+            payload = null;
+          }
+          if (payload) {
+            if (eventName === "status" && typeof onStatus === "function") {
+              onStatus(payload.message || "");
+            } else if (eventName === "done") {
+              done = payload;
+            } else if (eventName === "error") {
+              throw { detail: payload.detail || "ошибка агента" };
+            }
+          }
+        }
+        boundary = buffer.indexOf("\n\n");
+      }
+    }
+    /* Поток закрылся без кадра done: ответа нет — пусть sendChat перейдёт
+     * на обычный запрос, а не рисует «(пустой ответ)». */
+    return done;
+  } finally {
+    if (reader) reader.cancel().catch(() => {});
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/* Показать ответ агента в ленте: текст, при пустом — структурированная
+ * сводка, затем трейс инструментов. */
+function showChatResponse(response) {
+  chatBubble("assistant", (response && response.content) || "(пустой ответ)");
+  if (response) {
+    /* Если модель уже пересказала итог в ответе, вторая сводка — шум;
+     * показываем её только когда текста нет. */
+    if (!String(response.content || "").trim()) {
+      appendStructuredSummary(response);
+    }
+    appendToolTrace(response.tool_trace, response.degraded, response.steps);
+  }
 }
 
 async function sendChat(text) {
@@ -1862,15 +2110,31 @@ async function sendChat(text) {
   // магазина во время запроса сбрасывает диалог, а запоздавший ответ — нет.
   const staleTenant = () => tenantId !== state.activeTenantId;
   let response = null;
+  chatProgress("Агент обрабатывает запрос…");
   try {
-    const body = { message: message };
-    if (state.ropSessionId) body.session_id = state.ropSessionId;
-    if (tenantId) body.tenant = tenantId;
-    response = await api("/api/rop/chat", {
-      method: "POST",
-      body: body,
-      signal: controller.signal,
-    });
+    // Сначала пробуем поток: статусы инструментов видны прямо в ленте.
+    const streamed = await streamRopChat(
+      message,
+      (label) => {
+        if (!staleTenant()) chatProgress(label || "Агент обрабатывает запрос…");
+      },
+      controller.signal
+    );
+
+    if (streamed === null) {
+      // Поток недоступен — обычный запрос.
+      const body = { message: message };
+      if (state.ropSessionId) body.session_id = state.ropSessionId;
+      if (tenantId) body.tenant = tenantId;
+      response = await api("/api/rop/chat", {
+        method: "POST",
+        body: body,
+        signal: controller.signal,
+      });
+    } else {
+      response = streamed;
+    }
+
     if (response && response.session_id) {
       const sessionId = String(response.session_id);
       const normalized = sessionId.startsWith(ROP_PREFIX)
@@ -1881,15 +2145,8 @@ async function sendChat(text) {
       state.ropSessionId = normalized;
     }
     if (staleTenant()) return response;
-    chatBubble("assistant", (response && response.content) || "(пустой ответ)");
-    if (response) {
-      /* Если модель уже пересказала итог в ответе, вторая сводка — шум;
-       * показываем её только когда текста нет. */
-      if (!String(response.content || "").trim()) {
-        appendStructuredSummary(response);
-      }
-      appendToolTrace(response.tool_trace, response.degraded, response.steps);
-    }
+    clearChatProgress();
+    showChatResponse(response);
   } catch (error) {
     response = null;
     if (staleTenant()) {
@@ -1897,10 +2154,11 @@ async function sendChat(text) {
     } else if (error && error.name === "AbortError") {
       chatBubble("system", "Агент не ответил за 100 секунд — попробуйте ещё раз.");
     } else if (error.status !== 401) {
-      chatBubble("system", `Ошибка: ${error.detail || error.message}`);
+      chatBubble("system", `Ошибка: ${error.detail || error.message || "агент не ответил"}`);
     }
   } finally {
     clearTimeout(timer);
+    clearChatProgress();
     setChatBusy(false);
     els.chatInput.focus();
   }
@@ -2293,14 +2551,6 @@ function bindEvents() {
     loadRequests(true, true);
   });
 
-  els.refundBtn.addEventListener("click", loadRefunds);
-  els.refundOrderId.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      loadRefunds();
-    }
-  });
-
   els.chatForm.addEventListener("submit", (event) => {
     event.preventDefault();
     sendChat(els.chatInput.value);
@@ -2356,16 +2606,13 @@ function cacheElements() {
   els.escalationsCount = $("#escalations-count");
   els.requestsList = $("#requests-list");
   els.requestStatus = $("#request-status");
-  els.refundOrderId = $("#refund-order-id");
-  els.refundBtn = $("#refund-btn");
-  els.refundResult = $("#refund-result");
   els.auditList = $("#audit-list");
   els.unpaidTable = $("#unpaid-table");
   els.unpaidCount = $("#unpaid-count");
   els.queueTable = $("#queue-table");
   els.queueCount = $("#queue-count");
-  els.queueEmpty = $("#queue-empty");
-  els.queueWrap = $("#queue-wrap");
+  els.queueCard = $("#queue-card");
+  els.queueInline = $("#queue-inline");
   els.sessionList = $("#session-list");
   els.sessionDetail = $("#session-detail");
   els.chatLog = $("#chat-log");
@@ -2373,7 +2620,6 @@ function cacheElements() {
   els.chatForm = $("#chat-form");
   els.chatInput = $("#chat-input");
   els.chatSend = $("#chat-send");
-  els.chatWait = $("#chat-wait");
   els.logService = $("#log-service");
   els.logStatus = $("#log-status");
   els.logShowOk = $("#log-show-ok");

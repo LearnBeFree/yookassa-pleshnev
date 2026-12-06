@@ -43,6 +43,10 @@
   var cartListEl = document.getElementById("cart-list");
   var cartTotalEl = document.getElementById("cart-total");
   var cartDueEl = document.getElementById("cart-due");
+  var cartDueLabelEl = document.getElementById("cart-due-label");
+  var cartDeliveryEl = document.getElementById("cart-delivery");
+  var cartDeliveryLabelEl = document.getElementById("cart-delivery-label");
+  var cartDeliveryValueEl = document.getElementById("cart-delivery-value");
   var checkoutBtn = document.getElementById("checkout-btn");
   var tabChat = document.getElementById("tab-chat");
   var tabCart = document.getElementById("tab-cart");
@@ -64,6 +68,7 @@
   var newDialogBtn = document.getElementById("new-dialog");
   var brandEl = document.getElementById("widget-brand");
   var escalateBtn = document.getElementById("escalate-btn");
+  var widgetCloseBtn = document.getElementById("widget-close");
   var paymentModeEl = document.getElementById("payment-mode");
   var deliveryModeEl = document.getElementById("delivery-mode");
   var orderPrefsEl = document.getElementById("order-prefs");
@@ -88,6 +93,9 @@
     cartJson: "",
     ordersJson: "",
     confirmationUrls: [],
+    /* Ссылки на оплату по уже оплаченным заказам: в пузырях вместо ссылки
+     * рисуем отметку «Оплата получена». */
+    paidConfirmationUrls: [],
     /* Подпись набора скрываемых URL, вычисленная из последнего /state, и
      * подпись, с которой реально отрисована лента. Расхождение — повод
      * перестроить ленту целиком: иначе скрытая ссылка может остаться без
@@ -520,6 +528,43 @@
 
   var MD_LINK_RE = /\[([^\]]+)\]\(([^)\s]*)\)/g;
 
+  /* Заказ оплачен: статус `paid` или оплата покрыла всю сумму. */
+  function isPaidOrder(order) {
+    if (!order) {
+      return false;
+    }
+    if (String(order.status || "") === "paid") {
+      return true;
+    }
+    var paid = Number(order.paid_rub);
+    var total = Number(order.total_rub);
+    return isFinite(paid) && isFinite(total) && total > 0 && paid >= total;
+  }
+
+  /* Состояние ссылки на оплату по заказам в /state: «paid» — уже оплачено,
+   * «active» — ждёт оплаты, null — ссылка не про текущие заказы. */
+  function paymentUrlState(url) {
+    var target = String(url == null ? "" : url);
+    if (!target) {
+      return null;
+    }
+    var orders = safeArray(state.orders);
+    var pending = false;
+    for (var i = 0; i < orders.length; i += 1) {
+      var order = orders[i];
+      if (!order || String(order.confirmation_url || "") !== target) {
+        continue;
+      }
+      if (isPaidOrder(order)) {
+        return "paid";
+      }
+      if (String(order.status || "") === "pending_payment") {
+        pending = true;
+      }
+    }
+    return pending ? "active" : null;
+  }
+
   /* Markdown-ссылка `[label](url)` в тексте сообщения. `url` уже нарисован
    * кнопкой → оставляем только подпись (без скобок и пустых `()`); пустой
    * адрес (сервер скрыл его) — тоже только подпись; не-http адрес не
@@ -531,6 +576,11 @@
       container.appendChild(document.createTextNode(text));
       return;
     }
+    /* Оплаченный заказ: ссылка мертва, показываем отметку. */
+    if (state.paidConfirmationUrls.indexOf(url) !== -1) {
+      container.appendChild(el("span", "chat-pay-done", "✓ Оплата получена"));
+      return;
+    }
     if (!isHttpUrl(url)) {
       container.appendChild(
         document.createTextNode("[" + text + "](" + url + ")")
@@ -539,6 +589,17 @@
     }
     if (state.confirmationUrls.indexOf(url) !== -1) {
       container.appendChild(document.createTextNode(text));
+      return;
+    }
+    var isPayLink = /^оплат/i.test(text) || paymentUrlState(url) === "active";
+    if (isPayLink) {
+      var btn = document.createElement("a");
+      btn.className = "chat-pay-btn";
+      btn.href = url;
+      btn.target = "_blank";
+      btn.rel = "noopener noreferrer";
+      btn.textContent = text;
+      container.appendChild(btn);
       return;
     }
     var link = document.createElement("a");
@@ -1344,41 +1405,12 @@
     return Math.min(itemsTotal, deposit);
   }
 
-  /* Сколько нужно заплатить прямо сейчас по уже созданному заказу:
-   * депозит или полная сумма до оплаты и остаток после неё. */
-  function amountDueNow(order) {
-    if (!order) {
-      return 0;
-    }
-    var status = String(order.status || "");
-    if (status === "paid") {
-      var remaining = Number(order.remaining_rub);
-      return isFinite(remaining) && remaining > 0 ? remaining : 0;
-    }
-    var total = Number(order.total_rub);
-    if (!isFinite(total)) {
-      total = 0;
-    }
-    if (String(order.payment_mode || "full") === "deposit") {
-      var deposit = Number(order.deposit_rub);
-      if (isFinite(deposit) && deposit > 0) {
-        return Math.min(total, deposit);
-      }
-    }
-    return total;
-  }
-
   function applyCart(snapshot) {
     state.cartSnapshot = snapshot || null;
     state.cartJson = JSON.stringify(snapshot || null);
     var items = cartItems(snapshot);
     var total = snapshot && snapshot.total_rub ? Number(snapshot.total_rub) : 0;
     var prefs = cartSnapshotPrefs();
-    var delivery =
-      prefs.delivery_mode === "delivery" &&
-      isFinite(Number(prefs.delivery_estimate_rub))
-        ? Number(prefs.delivery_estimate_rub)
-        : 0;
     var locked = !!activeOrder();
 
     cartListEl.textContent = "";
@@ -1392,11 +1424,48 @@
       }
     }
 
-    cartTotalEl.textContent = fmtMoney(total + delivery);
+    /* Итого — только позиции, как на бэкенде и в чеке. Доставка в онлайн-
+     * расчёт не входит: её показываем отдельной строкой-ориентиром. */
+    cartTotalEl.textContent = fmtMoney(total);
+
+    if (cartDeliveryEl) {
+      if (prefs.delivery_mode === "delivery") {
+        var zone = findZone(currentTenant(), prefs.delivery_zone);
+        var zoneName = zone ? String(zone.name) : "доставка";
+        var estimate = prefs.delivery_estimate_rub;
+        cartDeliveryEl.classList.remove("is-hidden");
+        if (cartDeliveryLabelEl) {
+          cartDeliveryLabelEl.textContent = "Доставка (" + zoneName + ")";
+        }
+        if (cartDeliveryValueEl) {
+          cartDeliveryValueEl.textContent =
+            estimate > 0
+              ? "ориентир " + fmtMoney(estimate) + " · оплата при получении"
+              : "рассчитывает менеджер · оплата при получении";
+        }
+      } else {
+        cartDeliveryEl.classList.add("is-hidden");
+      }
+    }
+
     if (cartDueEl) {
-      cartDueEl.textContent = locked && activeOrder()
-        ? fmtMoney(amountDueNow(activeOrder()))
-        : fmtMoney(payableNow(total));
+      var order = activeOrder();
+      var dueLabel = "К оплате сейчас";
+      var dueValue = payableNow(total);
+      if (order) {
+        var remaining = Number(order.remaining_rub);
+        if (isFinite(remaining) && remaining > 0) {
+          dueLabel = "Остаток к оплате";
+          dueValue = remaining;
+        } else {
+          dueLabel = "Оплачено";
+          dueValue = Number(order.paid_rub) || 0;
+        }
+      }
+      if (cartDueLabelEl) {
+        cartDueLabelEl.textContent = dueLabel;
+      }
+      cartDueEl.textContent = fmtMoney(dueValue);
     }
 
     if (locked) {
@@ -1662,18 +1731,31 @@
     return box;
   }
 
+  /* Депозит равен минимальной сумме магазина: подписываем это явно, иначе
+   * «20%» на маленьком заказе выглядит ошибкой. */
+  function depositHitsMin(order) {
+    var tenant = currentTenant();
+    var min = tenant && tenant.deposit_min_rub != null
+      ? Number(tenant.deposit_min_rub)
+      : 3000;
+    var deposit = Number(order.deposit_rub);
+    return isFinite(min) && isFinite(deposit) && Math.abs(deposit - min) <= 0.5;
+  }
+
   /* Режим оплаты и способ получения — условие сделки, а не мелочь. */
   function orderModesNode(order) {
     var box = el("div", "order-modes");
-    box.appendChild(
-      el(
-        "span",
-        "",
-        String(order.payment_mode || "full") === "deposit"
-          ? "Оплата: депозит"
-          : "Оплата: полностью"
-      )
-    );
+    var modeText = "Оплата: полностью";
+    if (String(order.payment_mode || "full") === "deposit") {
+      var tenant = currentTenant();
+      var min = tenant && tenant.deposit_min_rub != null
+        ? Number(tenant.deposit_min_rub)
+        : 3000;
+      modeText = depositHitsMin(order)
+        ? "Оплата: депозит, мин. " + fmtMoney(min)
+        : "Оплата: депозит " + depositPercentLabel(tenant) + "%";
+    }
+    box.appendChild(el("span", "", modeText));
     box.appendChild(el("span", "", deliveryShortLabel(order)));
     return box;
   }
@@ -1694,7 +1776,17 @@
       box.appendChild(breakdownRow("Итого", fmtMoney(total), "sum"));
     }
     if (String(order.payment_mode || "full") === "deposit") {
-      box.appendChild(breakdownRow("Депозит", fmtMoney(order.deposit_rub)));
+      /* После оплаты строка «Депозит» дублирует «Оплачено» — не рисуем её. */
+      if (String(order.status || "") !== "paid") {
+        var tenant = currentTenant();
+        var min = tenant && tenant.deposit_min_rub != null
+          ? Number(tenant.deposit_min_rub)
+          : 3000;
+        var depositLabel = depositHitsMin(order)
+          ? "Депозит, мин. " + fmtMoney(min)
+          : "Депозит " + depositPercentLabel(tenant) + "%";
+        box.appendChild(breakdownRow(depositLabel, fmtMoney(order.deposit_rub)));
+      }
       box.appendChild(breakdownRow("Оплачено", fmtMoney(order.paid_rub)));
       box.appendChild(
         breakdownRow("Остаток к оплате", fmtMoney(order.remaining_rub), "strong")
@@ -1718,9 +1810,6 @@
 
   function orderMsBadge(order) {
     var status = String(order.ms_sync_status || "not_configured");
-    if (status === "synced") {
-      return el("span", "badge badge-synced", "Учтён на складе");
-    }
     if (status === "failed") {
       return el(
         "span",
@@ -2388,9 +2477,11 @@
       state.orders,
       state.changeRequests
     );
-    state.confirmationSignature = confirmationUrlsSignature(
-      state.confirmationUrls
-    );
+    state.paidConfirmationUrls = collectPaidConfirmationUrls(state.orders);
+    state.confirmationSignature =
+      confirmationUrlsSignature(state.confirmationUrls) +
+      "|paid:" +
+      state.paidConfirmationUrls.join("|");
 
     /* Пока запрос /api/chat в полёте, транскрипт не трогаем: иначе poll
      * нарисует эхо пользователя второй раз раньше, чем сервер сохранит
@@ -2465,6 +2556,21 @@
     }
     orderExtraPaymentActions(requests, order.order_id).forEach(function (extra) {
       urls.push(extra.href);
+    });
+    return urls;
+  }
+
+  /* Ссылки на оплату по уже оплаченным заказам — для отметки в пузырях. */
+  function collectPaidConfirmationUrls(orders) {
+    var urls = [];
+    safeArray(orders).forEach(function (order) {
+      if (
+        isPaidOrder(order) &&
+        order.confirmation_url &&
+        isHttpUrl(order.confirmation_url)
+      ) {
+        urls.push(String(order.confirmation_url));
+      }
     });
     return urls;
   }
@@ -2549,6 +2655,7 @@
     state.orders = [];
     state.changeRequests = [];
     state.confirmationUrls = [];
+    state.paidConfirmationUrls = [];
     state.confirmationSignature = "";
     state.renderedConfirmationSignature = "";
     state.orderPaySignature = "";
@@ -2666,6 +2773,12 @@
   document.getElementById("new-dialog").addEventListener("click", startNewDialog);
   if (escalateBtn) {
     escalateBtn.addEventListener("click", escalateToManager);
+  }
+  if (widgetCloseBtn) {
+    /* Закрыть окно просит хост: сам iframe свернуть себя не может. */
+    widgetCloseBtn.addEventListener("click", function () {
+      postToHost("close");
+    });
   }
 
   window.addEventListener("message", function (event) {
