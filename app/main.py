@@ -812,6 +812,20 @@ def create_app(
         path = request.app.state.settings.demo_site_dir / "images" / filename
         return _serve_file(path, _IMAGE_MEDIA_TYPES[path.suffix.lower()])
 
+    @app.get("/favicon.ico")
+    async def favicon(request: Request) -> FileResponse:
+        """Иконка сайта для вкладки и закладок (16/32/48/64 в одном ICO)."""
+        return _serve_file(
+            request.app.state.settings.static_dir / "favicon.ico", "image/x-icon"
+        )
+
+    @app.get("/apple-touch-icon.png")
+    async def apple_touch_icon(request: Request) -> FileResponse:
+        """Иконка iOS «На экран Домой»: квадрат 180×180 без альфы."""
+        return _serve_file(
+            request.app.state.settings.static_dir / "apple-touch-icon.png", "image/png"
+        )
+
     @app.get("/widget.js")
     async def widget_js(request: Request) -> FileResponse:
         """Скрипт встраивания виджета."""

@@ -574,6 +574,31 @@ async def test_static_routes_and_demo_redirect(tmp_path: Path) -> None:
         assert root.status_code == 307
         assert root.headers["location"] == "/demo/"
 
+
+async def test_favicon_routes(tmp_path: Path) -> None:
+    """Иконки сайта отдаются из static с правильным типом, отсутствие — 404."""
+    static_dir = tmp_path / "static"
+    static_dir.mkdir()
+    (static_dir / "favicon.ico").write_bytes(b"ico")
+    (static_dir / "apple-touch-icon.png").write_bytes(b"png")
+
+    app = _app(_settings(tmp_path))
+    async for client in _client(app):
+        ico = await client.get("/favicon.ico")
+        assert ico.status_code == 200
+        assert ico.headers["content-type"].startswith("image/x-icon")
+
+        touch = await client.get("/apple-touch-icon.png")
+        assert touch.status_code == 200
+        assert touch.headers["content-type"] == "image/png"
+
+    missing = tmp_path / "empty-static"
+    missing.mkdir()
+    app = _app(_settings(tmp_path, static_dir=missing))
+    async for client in _client(app):
+        assert (await client.get("/favicon.ico")).status_code == 404
+
+
 # --- мультитенантные роуты корзины и резервы ------------------------------
 
 
