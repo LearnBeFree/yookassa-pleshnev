@@ -1319,7 +1319,11 @@ function renderRequestCard(request, sessionsMap) {
       requestGridItem("Изменение заказа", el("span", { text: deltaText })),
       requestGridItem(
         "Итого по заказу",
-        el("span", { text: `${money(oldTotal)} → ${money(newTotal)}` })
+        el("span", {}, [
+          el("span", { className: "amount-was", text: money(oldTotal) }),
+          el("span", { className: "amount-arrow", text: " → " }),
+          el("span", { className: "amount-now", text: money(newTotal) }),
+        ])
       ),
       paidItem,
     ])
@@ -1470,7 +1474,7 @@ function requestCompositionNode(request) {
   };
 
   const buildColumn = (title, emptyText, side) => {
-    const box = el("div", { className: "req-items-col" });
+    const box = el("div", { className: `req-items-col ${side}` });
     box.appendChild(el("div", { className: "req-label", text: title }));
     box.appendChild(el("div", { className: "req-items-hint", text: "Количество · сумма" }));
     const other = side === "old" ? keyedNew : keyedOld;

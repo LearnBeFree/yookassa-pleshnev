@@ -65,9 +65,9 @@
     'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
     '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v7A2.5 ' +
     "2.5 0 0 1 17.5 15H10l-4.2 3.4A1 1 0 0 1 4 17.6V5.5Z\" fill=\"#fff\"/>" +
-    '<circle cx="9" cy="9" r="1.15" fill="#1d2531"/>' +
-    '<circle cx="12.5" cy="9" r="1.15" fill="#1d2531"/>' +
-    '<circle cx="16" cy="9" r="1.15" fill="#1d2531"/></svg>';
+    '<circle cx="9" cy="9" r="1.15" fill="#202023"/>' +
+    '<circle cx="12.5" cy="9" r="1.15" fill="#202023"/>' +
+    '<circle cx="16" cy="9" r="1.15" fill="#202023"/></svg>';
 
   /* Нижний лаунчер прячется, пока окно открыто: закрыть чат можно крестиком
    * в шапке. Иконка «крестик» остаётся на случай, если кнопку всё же
@@ -87,14 +87,14 @@
     style.textContent =
       "#lumber-widget-btn{position:fixed;right:24px;bottom:24px;width:56px;" +
       "height:56px;border-radius:50%;border:none;padding:0;cursor:pointer;" +
-      "background:#1d2531;color:#fff;display:flex;align-items:center;" +
-      "justify-content:center;box-shadow:0 8px 24px rgba(15,25,40,.28);" +
+      "background:#202023;color:#fff;display:flex;align-items:center;" +
+      "justify-content:center;box-shadow:0 8px 24px rgba(24,24,27,.28);" +
       "z-index:" +
       Z +
       ";transition:transform .18s ease,box-shadow .18s ease,background .18s ease}" +
       "#lumber-widget-btn:hover{transform:translateY(-2px);" +
-      "box-shadow:0 12px 30px rgba(15,25,40,.34);background:#2a3444}" +
-      "#lumber-widget-btn:focus-visible{outline:3px solid #9aa7ba;" +
+      "box-shadow:0 12px 30px rgba(24,24,27,.34);background:#2c2c30}" +
+      "#lumber-widget-btn:focus-visible{outline:3px solid #a1a1aa;" +
       "outline-offset:3px}" +
       "#lumber-widget-badge{position:absolute;top:-4px;right:-4px;min-width:20px;" +
       "height:20px;border-radius:10px;background:#e5484d;color:#fff;" +
@@ -103,7 +103,7 @@
       "display:none}" +
       "#lumber-widget-frame{position:fixed;right:24px;bottom:96px;width:430px;" +
       "height:680px;max-height:calc(100vh - 116px);border:none;border-radius:16px;" +
-      "background:#fff;box-shadow:0 18px 50px rgba(15,35,70,.26);" +
+      "background:#fff;box-shadow:0 18px 50px rgba(24,24,27,.26);" +
       "z-index:" +
       Z +
       ";opacity:0;visibility:hidden;pointer-events:none;" +

@@ -1,32 +1,45 @@
 :root {
-  --accent: #0070f0;
-  --accent-dark: #0059c2;
-  --ink: #1b2534;
-  --muted: #6b7785;
-  --line: #e6eaef;
-  --bg: #ffffff;
-  --soft: #f4f7fb;
+  /* Поверхности и текст виджета: та же нейтральная тема, что у панели. */
+  --surface-canvas: #f6f5f2;
+  --surface-card: #ffffff;
+  --surface-muted: #f5f4f1;
+  --surface-hover: #f0efeb;
+  --border-subtle: #e5e3dd;
+  --ink-primary: #18181b;
+  --ink-secondary: #3f3f46;
+  --ink-muted: #71717a;
+  --neutral-strong: #3f3f46;
+  --neutral-soft: #f4f4f5;
+
+  /* Акцент магазина: по умолчанию графит; «ГранитПро» переопределяет. */
+  --tenant-accent: #18181b;
+  --tenant-accent-hover: #27272a;
+  --tenant-accent-fg: #ffffff;
+  --tenant-tint: #f1f0ec;
+
+  --accent: var(--tenant-accent);
+  --accent-dark: var(--tenant-accent-hover);
+  --ink: var(--ink-primary);
+  --muted: var(--ink-muted);
+  --line: var(--border-subtle);
+  --bg: var(--surface-card);
+  --soft: var(--surface-muted);
   --soft-yellow: #fff7e0;
   --yellow-line: #f6dfa0;
   --green: #1f9d55;
   --danger: #d64545;
 }
 
-/* Тема «ГранитПро»: карминовые акценты в шапке, вкладках, кнопках и чипах. */
+/* Тема «ГранитПро»: существующая карминовая палитра только для акцента.
+ * Фон, рамки, чипы и ссылки остаются нейтральными. */
 html[data-tenant="tiles"] {
-  --accent: #C62828;
-  --accent-dark: #8E1B1B;
-  --soft: #fdeeee;
-}
-
-html[data-tenant="tiles"] .chip {
-  border-color: #f0c4c4;
-  background: #fdeeee;
-  color: var(--accent-dark);
-}
-
-html[data-tenant="tiles"] .chip:hover {
-  background: #fadada;
+  --tenant-accent: #C62828;
+  --tenant-accent-hover: #8E1B1B;
+  --tenant-accent-fg: #ffffff;
+  /* Псевдонимы на :root не пересчитываются от значения на html, поэтому
+   * акцент нужно переопределить здесь же. */
+  --accent: var(--tenant-accent);
+  --accent-dark: var(--tenant-accent-hover);
 }
 
 * {
@@ -64,7 +77,7 @@ body {
   padding: 10px 14px;
   /* Нейтральная тёмная шапка: чат не выглядит чужим рекламным блоком
    * поверх палитры витрины. */
-  background: #1d2531;
+  background: #202023;
   color: #fff;
   flex: 0 0 auto;
 }
@@ -208,9 +221,9 @@ body {
 }
 
 .chip {
-  border: 1px solid #cfe0f7;
-  background: #f4f9ff;
-  color: var(--accent-dark);
+  border: 1px solid var(--border-subtle);
+  background: var(--tenant-tint);
+  color: var(--ink-primary);
   border-radius: 16px;
   padding: 7px 11px;
   font-size: 12.5px;
@@ -219,7 +232,7 @@ body {
 }
 
 .chip:hover {
-  background: #e8f2ff;
+  background: var(--surface-hover);
 }
 
 .msg {
@@ -255,7 +268,7 @@ body {
 }
 
 .msg-user .msg-bubble {
-  background: var(--accent);
+  background: var(--neutral-strong);
   color: #fff;
   border-bottom-right-radius: 4px;
 }
@@ -271,8 +284,8 @@ body {
 }
 
 .msg-system .msg-bubble {
-  background: #f1f3f5;
-  border-left: 3px solid #c6ccd4;
+  background: var(--neutral-soft);
+  border-left: 3px solid var(--border-strong);
   color: var(--muted);
   font-size: 12.5px;
   border-radius: 8px;
@@ -293,9 +306,13 @@ body {
 }
 
 .msg a {
-  color: var(--accent);
-  text-decoration: underline;
+  color: var(--ink-primary);
+  text-decoration: none;
   word-break: break-all;
+}
+
+.msg a:hover {
+  text-decoration: underline;
 }
 
 /* Ссылка оплаты кнопкой; после оплаты — отметка вместо ссылки. */
@@ -375,7 +392,7 @@ body {
 
 /* Строка прогресса из SSE: тот же пузырь, но текст статуса инструмента. */
 .msg-progress .msg-bubble {
-  color: var(--accent-dark);
+  color: var(--ink-muted);
   background: var(--soft);
   font-style: italic;
 }
@@ -430,7 +447,7 @@ body {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 10px 12px;
-  background: #fbfcfe;
+  background: var(--surface-canvas);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -527,7 +544,7 @@ body {
 }
 
 .mini-btn:hover {
-  background: #eef5ff;
+  background: var(--surface-hover);
 }
 
 .mini-btn.primary {
@@ -557,10 +574,14 @@ body {
 .contact-toggle {
   border: none;
   background: none;
-  color: var(--accent);
+  color: var(--ink-primary);
   font-size: 12.5px;
   padding: 2px 0;
   cursor: pointer;
+}
+
+.contact-toggle:hover {
+  text-decoration: underline;
 }
 
 .contact-form {
@@ -580,7 +601,7 @@ body {
 
 .contact-form input:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--neutral-strong);
 }
 
 .save-btn {
@@ -595,7 +616,7 @@ body {
 }
 
 .save-btn:disabled {
-  background: #c3d6ee;
+  background: #d4d4d8;
   cursor: not-allowed;
 }
 
@@ -650,7 +671,7 @@ body {
 
 .composer textarea:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--neutral-strong);
 }
 
 /* На мобильном виджет занимает весь экран, а кнопка-лаунчер хоста
@@ -677,7 +698,7 @@ body {
 }
 
 .send-btn:disabled {
-  background: #c3d6ee;
+  background: #d4d4d8;
   cursor: not-allowed;
 }
 
@@ -838,7 +859,7 @@ body {
 }
 
 .pay-btn:disabled {
-  background: #c3d6ee;
+  background: #d4d4d8;
   cursor: not-allowed;
 }
 
@@ -848,7 +869,7 @@ body {
   left: 50%;
   bottom: 18px;
   transform: translateX(-50%);
-  background: #2b3444;
+  background: #202023;
   color: #fff;
   border-radius: 10px;
   padding: 9px 14px;
@@ -1000,7 +1021,7 @@ body {
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #fbfcfe;
+  background: var(--surface-canvas);
 }
 
 .badge {
@@ -1024,13 +1045,13 @@ body {
 }
 
 .badge-neutral {
-  background: #eef1f5;
+  background: var(--neutral-soft);
   color: var(--muted);
 }
 
 .badge-reserve {
-  background: #eaf3ff;
-  color: var(--accent-dark);
+  background: var(--tenant-tint);
+  color: var(--ink-primary);
 }
 
 .badge-expired {

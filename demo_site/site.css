@@ -74,14 +74,14 @@ html[data-tenant="tiles"] {
   position: sticky;
   top: 0;
   z-index: 100;
-  background: #0B0B0B;
-  color: #F4F4F4;
-  border-bottom: 1px solid #232323;
+  background: #202023;
+  color: #f4f4f4;
+  border-bottom: 1px solid #2c2c30;
 }
 .stand-bar-inner {
   max-width: var(--maxw);
   margin: 0 auto;
-  padding: 8px 24px;
+  padding: 6px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -108,32 +108,32 @@ html[data-tenant="tiles"] {
   font-size: 13px;
   font-weight: 600;
   color: #C9C9C9;
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid transparent;
   white-space: nowrap;
 }
-.stand-tab:hover { color: #FFFFFF; border-color: #3a3a3a; }
+.stand-tab:hover { color: #FFFFFF; border-color: #3a3a3e; }
 .stand-tab.is-active {
-  color: #0B0B0B;
-  background: #FFFFFF;
-  border-color: #FFFFFF;
+  color: #FFFFFF;
+  background: rgba(255, 255, 255, .12);
+  border-color: rgba(255, 255, 255, .12);
 }
 .stand-bar-right { display: flex; align-items: center; gap: 10px; }
 .stand-tenant-switch { display: flex; gap: 6px; overflow-x: auto; max-width: 100%; }
 .stand-tenant-switch .tenant-pill {
-  border: 1px solid #3a3a3a;
+  border: 1px solid #3a3a3e;
   background: transparent;
   color: #D6D6D6;
 }
 .stand-tenant-switch .tenant-pill:hover {
-  border-color: #FFFFFF;
+  border-color: rgba(255, 255, 255, .36);
   color: #FFFFFF;
 }
 .stand-tenant-switch .tenant-pill.is-active {
-  background: #FFFFFF;
-  border-color: #FFFFFF;
-  color: #0B0B0B;
+  background: rgba(255, 255, 255, .12);
+  border-color: rgba(255, 255, 255, .12);
+  color: #FFFFFF;
 }
 
 /* ---------- Header ---------- */

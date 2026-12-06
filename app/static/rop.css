@@ -1,29 +1,61 @@
 :root {
-  --accent: #0070f0;
-  --accent-dark: #0058bd;
-  --accent-soft: #e8f1fd;
+  /* Поверхности и текст демо-стенда: тёплый нейтральный графит. */
+  --surface-canvas: #f6f5f2;
+  --surface-card: #ffffff;
+  --surface-muted: #f7f6f3;
+  --surface-hover: #f0efeb;
+  --border-subtle: #e5e3dd;
+  --border-strong: #d6d3cc;
+  --ink-primary: #18181b;
+  --ink-secondary: #3f3f46;
+  --ink-muted: #71717a;
+
+  /* Нейтральный графит для служебных элементов: не зависит от магазина. */
+  --neutral-strong: #3f3f46;
+  --neutral-arrow: #a1a1aa;
+  --neutral-soft: #f4f4f5;
+  --neutral-track: #e4e4e7;
+
+  /* Акцент активного магазина. По умолчанию «Лесобаза Север» — графит;
+   * для «ГранитПро» переопределяется на существующую карминовую палитру. */
+  --tenant-accent: #18181b;
+  --tenant-accent-hover: #27272a;
+  --tenant-accent-fg: #ffffff;
+  --tenant-tint: #f1f0ec;
+
   --green: #12864a;
   --green-soft: #e4f5ea;
   --red: #c93030;
   --red-soft: #fbeaea;
   --amber: #a35c00;
   --amber-soft: #fdf1dc;
-  --bg: #f4f6f9;
-  --panel: #ffffff;
-  --line: #e2e6ec;
-  --line-strong: #cdd4de;
-  --text: #1a2230;
-  --muted: #67718a;
+
+  /* Совместимость с существующими правилами панели. */
+  --accent: var(--tenant-accent);
+  --accent-dark: var(--tenant-accent-hover);
+  --accent-soft: var(--tenant-tint);
+  --bg: var(--surface-canvas);
+  --panel: var(--surface-card);
+  --line: var(--border-subtle);
+  --line-strong: var(--border-strong);
+  --text: var(--ink-primary);
+  --muted: var(--ink-muted);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --radius: 10px;
-  --shadow: 0 1px 2px rgba(20, 30, 50, 0.05), 0 1px 3px rgba(20, 30, 50, 0.06);
+  --shadow: 0 1px 2px rgba(24, 24, 27, 0.05), 0 1px 3px rgba(24, 24, 27, 0.06);
 }
 
-/* Акценты панели для магазина «ГранитПро»: карминовая палитра. */
+/* Акценты панели для магазина «ГранитПро»: карминовая палитра.
+ * Нейтральные токены (фон, рамки, графит) не переопределяются, чтобы
+ * таблицы и чаты не становились красными. */
 body[data-tenant="tiles"] {
-  --accent: #c62828;
-  --accent-dark: #a81f1f;
-  --accent-soft: #fceeee;
+  --tenant-accent: #c62828;
+  --tenant-accent-hover: #a81f1f;
+  --tenant-accent-fg: #ffffff;
+  /* Псевдонимы объявлены на :root и не пересчитываются от значения на body,
+   * поэтому для акцента их нужно переопределить здесь же. */
+  --accent: var(--tenant-accent);
+  --accent-dark: var(--tenant-accent-hover);
 }
 
 * { box-sizing: border-box; }
@@ -60,15 +92,15 @@ input, select, textarea { font: inherit; color: inherit; }
   position: sticky;
   top: 0;
   z-index: 50;
-  background: #0B0B0B;
-  color: #F4F4F4;
-  border-bottom: 1px solid #232323;
+  background: #202023;
+  color: #f4f4f4;
+  border-bottom: 1px solid #2c2c30;
 }
 
 .stand-bar-inner {
   max-width: 1480px;
   margin: 0 auto;
-  padding: 8px 20px;
+  padding: 6px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -99,30 +131,30 @@ input, select, textarea { font: inherit; color: inherit; }
   font-size: 13px;
   font-weight: 600;
   color: #c9c9c9;
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid transparent;
   white-space: nowrap;
 }
 
-.stand-tab:hover { color: #ffffff; border-color: #3a3a3a; }
+.stand-tab:hover { color: #ffffff; border-color: #3a3a3e; }
 
 .stand-tab.is-active {
-  color: #0b0b0b;
-  background: #ffffff;
-  border-color: #ffffff;
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.12);
 }
 
 /* Переключатель магазинов в чёрной полосе — единый вид с /demo/. */
 .stand-bar-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; }
-.stand-divider { width: 1px; height: 22px; background: #3a3a3a; margin: 0 4px; }
+.stand-divider { width: 1px; height: 22px; background: #3a3a3e; margin: 0 4px; }
 .stand-tenant-switch { display: flex; gap: 6px; overflow-x: auto; max-width: 100%; }
 
 /* Управление стендом — в демо-полосе, вне рабочей шапки панели. */
 .stand-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .stand-action {
-  border: 1px solid #3a3a3a;
+  border: 1px solid #3a3a3e;
   background: transparent;
   color: #d7d7d7;
   border-radius: 999px;
@@ -133,7 +165,7 @@ input, select, textarea { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 
-.stand-action:hover { background: #1e1e1e; color: #fff; border-color: #4a4a4a; }
+.stand-action:hover { background: rgba(255, 255, 255, 0.08); color: #fff; border-color: rgba(255, 255, 255, 0.2); }
 .stand-action:focus-visible { outline: 2px solid #8a8a8a; outline-offset: 2px; }
 
 .stand-action-danger { color: #f0a9a9; border-color: #5a2e2e; }
@@ -163,20 +195,21 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 
 .stand-tenant-switch .tenant-pill {
-  border: 1px solid #3a3a3a;
+  border: 1px solid #3a3a3e;
   background: transparent;
   color: #d6d6d6;
+  padding: 6px 12px;
 }
 
 .stand-tenant-switch .tenant-pill:hover {
-  border-color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.36);
   color: #ffffff;
 }
 
 .stand-tenant-switch .tenant-pill.is-active {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #0b0b0b;
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
 }
 
 /* Мягкая пометка об общих аккаунтах ЮKassa/МойСклад на демо-стенде. */
@@ -195,7 +228,7 @@ input, select, textarea { font: inherit; color: inherit; }
   justify-content: center;
   padding: 24px;
   background:
-    radial-gradient(1200px 500px at 50% -10%, #e3efff 0%, transparent 60%),
+    radial-gradient(1200px 500px at 50% -10%, var(--tenant-tint) 0%, transparent 60%),
     var(--bg);
 }
 
@@ -205,7 +238,7 @@ input, select, textarea { font: inherit; color: inherit; }
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
-  box-shadow: 0 10px 30px rgba(15, 30, 60, 0.08);
+  box-shadow: 0 10px 30px rgba(24, 24, 27, 0.08);
   padding: 30px 28px 26px;
 }
 
@@ -257,8 +290,8 @@ input, select, textarea { font: inherit; color: inherit; }
 .input:focus,
 .select:focus,
 .chat-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(0, 112, 240, 0.14);
+  border-color: var(--neutral-strong);
+  box-shadow: 0 0 0 3px rgba(63, 63, 70, 0.14);
 }
 
 .select { width: auto; min-width: 130px; padding-right: 26px; }
@@ -277,14 +310,14 @@ input, select, textarea { font: inherit; color: inherit; }
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 
-.btn:hover { background: #f2f5f9; border-color: #b9c2d0; }
+.btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
 .btn:disabled { opacity: 0.55; cursor: progress; }
 
-.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--tenant-accent-fg); }
 .btn-primary:hover { background: var(--accent-dark); border-color: var(--accent-dark); }
 
 .btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
-.btn-ghost:hover { background: #eef1f6; color: var(--text); }
+.btn-ghost:hover { background: var(--surface-hover); color: var(--text); }
 
 .btn-danger-ghost { color: var(--red); border-color: #eccfcf; background: #fff; }
 .btn-danger-ghost:hover { background: var(--red-soft); border-color: #e0b6b6; }
@@ -446,7 +479,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .kpi {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--neutral-strong);
   border-radius: var(--radius);
   padding: 11px 13px;
   box-shadow: var(--shadow);
@@ -508,7 +541,7 @@ input, select, textarea { font: inherit; color: inherit; }
   flex: 0 0 auto;
   gap: 4px;
   padding: 7px 9px;
-  background: #f8fafd;
+  background: var(--surface-muted);
   border: 1px solid var(--line);
   border-radius: 8px;
 }
@@ -545,14 +578,14 @@ input, select, textarea { font: inherit; color: inherit; }
 
 .funnel-track {
   height: 6px;
-  background: #e6ebf2;
+  background: var(--neutral-track);
   border-radius: 99px;
   overflow: hidden;
 }
 
 .funnel-fill {
   height: 100%;
-  background: var(--accent);
+  background: var(--neutral-strong);
   border-radius: 99px;
   transition: width 0.3s ease;
 }
@@ -577,7 +610,7 @@ input, select, textarea { font: inherit; color: inherit; }
   bottom: 0;
   width: 3px;
   transform: translateX(-50%);
-  background: #8b97ad;
+  background: var(--neutral-arrow);
   border-radius: 1.5px;
 }
 
@@ -590,7 +623,7 @@ input, select, textarea { font: inherit; color: inherit; }
   transform: translateX(-50%);
   border-left: 7px solid transparent;
   border-right: 7px solid transparent;
-  border-top: 9px solid #8b97ad;
+  border-top: 9px solid var(--neutral-arrow);
 }
 
 /* Процент конверсии — прямо на стрелке: белая плашка перекрывает линию,
@@ -603,7 +636,7 @@ input, select, textarea { font: inherit; color: inherit; }
   background: var(--panel);
   font-size: 11px;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -614,13 +647,13 @@ input, select, textarea { font: inherit; color: inherit; }
   font-family: var(--mono);
   font-size: 12.5px;
   line-height: 1.6;
-  background: #f8fafd;
+  background: var(--surface-muted);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 11px 13px;
   max-height: 168px;
   overflow: auto;
-  color: #26303f;
+  color: var(--ink-primary);
 }
 
 /* ---------- tabs ---------- */
@@ -644,8 +677,8 @@ input, select, textarea { font: inherit; color: inherit; }
   margin-bottom: -1px;
 }
 
-.tab:hover { color: var(--text); background: #eef2f8; }
-.tab.active { color: var(--accent); border-bottom-color: var(--accent); background: #fff; }
+.tab:hover { color: var(--text); background: var(--surface-hover); }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); background: var(--panel); }
 
 .badge {
   display: inline-flex;
@@ -702,16 +735,17 @@ input, select, textarea { font: inherit; color: inherit; }
   color: var(--muted);
   font-weight: 700;
   white-space: nowrap;
-  background: #f8fafd;
+  background: var(--surface-muted);
   border-bottom: 1px solid var(--line-strong);
 }
 
-.table tbody tr:hover { background: #f7fafe; }
+.table tbody tr:hover { background: var(--surface-hover); }
 .table td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .table td.empty { text-align: center; color: var(--muted); padding: 18px; }
 
-.table a { color: var(--accent); text-decoration: none; }
+.table a { color: var(--ink-primary); text-decoration: none; }
 .table a:hover { text-decoration: underline; }
+.table a.status-pill:hover { text-decoration: none; }
 
 .stack { display: flex; flex-direction: column; gap: 10px; }
 
@@ -727,7 +761,7 @@ input, select, textarea { font: inherit; color: inherit; }
   background: #fff;
 }
 
-.request-card.pending { border-left: 3px solid var(--accent); }
+.request-card.pending { border-left: 3px solid var(--neutral-strong); }
 .request-card.failed { border-left: 3px solid var(--red); }
 
 .request-head {
@@ -779,8 +813,14 @@ input, select, textarea { font: inherit; color: inherit; }
 .req-item-name { min-width: 0; overflow-wrap: anywhere; }
 .req-item-sum { flex: 0 0 auto; font-variant-numeric: tabular-nums; color: var(--text); }
 
-/* Изменённые строки состава подсвечены, неизменённые приглушены. */
-.req-item.changed .req-item-sum { color: var(--accent-dark); font-weight: 650; }
+/* Пересчёт «было → стало»: старый итог приглушён, новый — акцентный. */
+.amount-was { color: var(--ink-muted); }
+.amount-now { color: var(--ink-primary); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+/* Было/стало: старые значения приглушены, изменённые новые — акцентные. */
+.req-items-col.old .req-item,
+.req-items-col.old .req-item-sum { color: var(--ink-muted); }
+.req-items-col.new .req-item.changed .req-item-sum { color: var(--ink-primary); font-weight: 650; }
 .req-item.unchanged { opacity: 0.55; }
 .req-item-delta { font-size: 11px; color: var(--muted); }
 .req-items-hint { font-size: 11px; color: var(--muted); margin: 0 0 4px; }
@@ -814,17 +854,19 @@ input, select, textarea { font: inherit; color: inherit; }
   border-radius: 99px;
   font-size: 11.5px;
   font-weight: 650;
-  background: #eef1f6;
+  background: var(--neutral-soft);
   color: var(--muted);
   white-space: nowrap;
 }
 
-.status-pill.status-pending_approval { background: var(--accent-soft); color: var(--accent-dark); }
+/* Ожидание решения — нейтральное состояние, а не «ошибка»: не красим
+ * в акцент магазина, иначе на «ГранитПро» оно спорит с ошибками. */
+.status-pill.status-pending_approval { background: var(--tenant-tint); color: var(--ink-primary); }
 .status-pill.status-failed { background: var(--red-soft); color: var(--red); }
 .status-pill.status-executed,
 .status-pill.status-paid { background: var(--green-soft); color: var(--green); }
 .status-pill.status-rejected,
-.status-pill.status-cancelled { background: #f0f1f4; color: #6a7385; }
+.status-pill.status-cancelled { background: var(--neutral-soft); color: var(--muted); }
 .status-pill.status-pending_payment { background: var(--amber-soft); color: var(--amber); }
 
 .tag {
@@ -833,8 +875,8 @@ input, select, textarea { font: inherit; color: inherit; }
   border-radius: 5px;
   font-size: 11px;
   font-weight: 650;
-  background: #f0f3f8;
-  color: #4a5568;
+  background: var(--neutral-soft);
+  color: var(--ink-secondary);
 }
 
 /* ---------- audit ---------- */
@@ -861,11 +903,12 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 
 .audit-details-more { margin-top: 2px; }
-.audit-details-more summary { cursor: pointer; color: var(--accent-dark); font-family: inherit; }
+.audit-details-more summary { cursor: pointer; color: var(--ink-primary); font-family: inherit; }
+.audit-details-more summary:hover { text-decoration: underline; }
 .audit-details-full {
   margin: 4px 0 0;
   padding: 6px 8px;
-  background: #f8fafd;
+  background: var(--surface-muted);
   border: 1px solid var(--line);
   border-radius: 6px;
   max-height: 240px;
@@ -900,8 +943,8 @@ input, select, textarea { font: inherit; color: inherit; }
   transition: border-color 0.12s, background 0.12s;
 }
 
-.session-item:hover { border-color: #b9c6d8; background: #f8fbff; }
-.session-item.active { border-color: var(--accent); background: var(--accent-soft); }
+.session-item:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.session-item.active { border-color: var(--accent); background: var(--tenant-tint); }
 
 .session-item-top {
   display: flex;
@@ -912,7 +955,7 @@ input, select, textarea { font: inherit; color: inherit; }
 
 .session-item-id { font-family: var(--mono); font-size: 12px; font-weight: 650; }
 .session-item-meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
-.session-item-money { font-size: 11.5px; color: #3d4759; }
+.session-item-money { font-size: 11.5px; color: var(--ink-secondary); }
 
 .session-detail { display: flex; flex-direction: column; gap: 14px; }
 
@@ -931,9 +974,9 @@ input, select, textarea { font: inherit; color: inherit; }
   word-break: break-word;
 }
 
-.message.user { align-self: flex-start; background: #f1f4f9; border: 1px solid var(--line); }
-.message.assistant { align-self: flex-end; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 28%, white); }
-.message.tool { align-self: center; background: #f7f7f9; border: 1px dashed var(--line-strong); color: var(--muted); font-family: var(--mono); font-size: 11.5px; max-width: 100%; }
+.message.user { align-self: flex-start; background: var(--neutral-soft); border: 1px solid var(--line); }
+.message.assistant { align-self: flex-end; background: var(--tenant-tint); border: 1px solid var(--line); }
+.message.tool { align-self: center; background: var(--surface-muted); border: 1px dashed var(--line-strong); color: var(--muted); font-family: var(--mono); font-size: 11.5px; max-width: 100%; }
 
 .tool-details summary {
   cursor: pointer;
@@ -1031,8 +1074,8 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 .chat-bubble.user code { background: rgba(255, 255, 255, 0.2); }
 
-.chat-bubble.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
-.chat-bubble.assistant { align-self: flex-start; max-width: 88%; background: #f1f4f9; border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+.chat-bubble.user { align-self: flex-end; background: var(--neutral-strong); color: #fff; border-bottom-right-radius: 4px; }
+.chat-bubble.assistant { align-self: flex-start; max-width: 88%; background: var(--neutral-soft); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
 .chat-bubble.system { align-self: center; background: var(--amber-soft); color: var(--amber); font-size: 12.5px; }
 
 .chat-degraded {
@@ -1047,7 +1090,7 @@ input, select, textarea { font: inherit; color: inherit; }
   max-width: 88%;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #f8fafd;
+  background: var(--surface-muted);
   padding: 6px 10px;
   font-size: 12px;
 }
@@ -1096,16 +1139,16 @@ input, select, textarea { font: inherit; color: inherit; }
 .chip {
   flex: 0 0 auto;
   white-space: nowrap;
-  border: 1px solid #cfe0f6;
-  background: #f3f8ff;
-  color: var(--accent-dark);
+  border: 1px solid var(--border-subtle);
+  background: var(--tenant-tint);
+  color: var(--ink-primary);
   border-radius: 99px;
   padding: 5px 12px;
   font-size: 12.5px;
   font-weight: 550;
 }
 
-.chip:hover { background: var(--accent-soft); }
+.chip:hover { background: var(--surface-hover); }
 
 .chat-form { display: flex; flex: 0 0 auto; gap: 9px; align-items: stretch; }
 
@@ -1154,11 +1197,11 @@ input, select, textarea { font: inherit; color: inherit; }
   gap: 6px;
   padding: 3px 10px;
   border-radius: 99px;
-  background: #f1f4f9;
+  background: var(--neutral-soft);
   border: 1px solid var(--line);
   font-size: 12px;
   font-weight: 600;
-  color: #45506a;
+  color: var(--ink-secondary);
 }
 
 .status-counter strong { font-variant-numeric: tabular-nums; }
@@ -1185,25 +1228,25 @@ input, select, textarea { font: inherit; color: inherit; }
 .toast {
   padding: 10px 13px;
   border-radius: 9px;
-  background: #1f2a3d;
+  background: #202023;
   color: #fff;
   font-size: 13px;
   font-weight: 550;
-  box-shadow: 0 8px 24px rgba(10, 20, 40, 0.22);
-  border-left: 4px solid #6b7a94;
+  box-shadow: 0 8px 24px rgba(24, 24, 27, 0.22);
+  border-left: 4px solid #52525b;
   animation: toast-in 0.18s ease;
 }
 
 .toast-success { border-left-color: #3ccf7e; }
 .toast-error { border-left-color: #ff6b6b; }
-.toast-info { border-left-color: #4da3ff; }
+.toast-info { border-left-color: #a1a1aa; }
 
 .toast-detail {
   margin-top: 4px;
   font-family: var(--mono);
   font-size: 11.5px;
   font-weight: 400;
-  color: #c3ccdb;
+  color: #d4d4d8;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1298,7 +1341,7 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 
 .quick-metric {
-  background: #f7f9fc;
+  background: var(--surface-muted);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 8px 10px;
