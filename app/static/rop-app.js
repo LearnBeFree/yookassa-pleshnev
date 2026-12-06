@@ -580,7 +580,7 @@ function renderFunnel(funnel) {
       /* Разделитель между строками: стрелка вниз + конверсия шага. */
       nodes.push(
         el("div", { className: "funnel-link" }, [
-          el("span", { className: "funnel-arrow", text: "↓" }),
+          el("span", { className: "funnel-arrow" }),
           el("span", { className: "funnel-conv", text: pct(step.conv) }),
         ])
       );

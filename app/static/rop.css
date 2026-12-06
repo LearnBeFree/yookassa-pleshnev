@@ -560,43 +560,47 @@ input, select, textarea { font: inherit; color: inherit; }
 .funnel-link {
   position: relative;
   flex: 1 1 auto;
-  min-height: 18px;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--muted);
   font-size: 12px;
 }
 
-/* Линия-стрелка тянется на всю высоту промежутка: чем больше свободного
- * места между блоками, тем длиннее стрелка. Наконечник — внизу, у
- * следующего блока. */
-.funnel-link::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 2px;
-  bottom: 10px;
-  width: 1px;
-  background: var(--line-strong);
-  transform: translateX(-50%);
-}
-
-/* Стрелка всегда на вертикальной оси карточки — независимо от ширины
- * подписи конверсии справа. */
+/* Стрелка — одна плотная линия с наконечником (не «составная» из текста):
+ * растёт вместе со свободной высотой промежутка. */
 .funnel-arrow {
   position: absolute;
   left: 50%;
+  top: 0;
   bottom: 0;
+  width: 3px;
   transform: translateX(-50%);
-  padding: 0 2px;
-  background: var(--panel);
-  line-height: 1;
-  font-size: 12px;
+  background: #8b97ad;
+  border-radius: 1.5px;
 }
 
-.funnel-conv {
+/* Наконечник внизу, у следующего блока. */
+.funnel-arrow::after {
+  content: "";
   position: absolute;
-  left: calc(50% + 10px);
-  top: 50%;
-  transform: translateY(-50%);
+  left: 50%;
+  bottom: -1px;
+  transform: translateX(-50%);
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+  border-top: 9px solid #8b97ad;
+}
+
+/* Процент конверсии — прямо на стрелке: белая плашка перекрывает линию,
+ * поэтому число читается как подпись самого перехода. */
+.funnel-conv {
+  position: relative;
+  z-index: 1;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: var(--panel);
   font-size: 11px;
   font-weight: 700;
   color: var(--accent);
